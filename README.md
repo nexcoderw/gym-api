@@ -3,6 +3,21 @@
 Shared NestJS backend for NEXCODE Gym Management SaaS. One modular-monolith deployment serves NEXCODE
 platform operations and independently authorized gym organizations and branches through `api.gym.rw`.
 
+## Verified releases
+
+Use Node.js 24.24.0 from `.nvmrc` in development, CI, the SSH session and production services.
+Before rollout, confirm that the host matches the Ubuntu 24.04 x86_64 runner's native dependencies
+and has Bash, tar and shasum. Protect the production environment and restrict deployments to main.
+
+CI scans source and build output with Gitleaks, rejects high or critical npm advisories and tests
+with isolated configuration. It packages the compiled output and locked dependencies once. The
+deployment job downloads the run's artifact by ID. Both the runner and host check SHA-256 before
+promotion. Keep runtime secrets on the host and SSH credentials in the production environment.
+
+Update `DB_REVISION` in the workflow only after reviewing the full DB commit. Use a read-only
+`DB_REPOSITORY_READ_TOKEN` scoped to `gym-db`. Deploy compatible DB migrations first. The API tests
+and ships a private copy of that revision, independent of the live DB package directory.
+
 ## Implemented foundation
 
 - URI versioning under `/api/v1`
@@ -56,7 +71,7 @@ Read:
 
 ## Prerequisites
 
-- Node.js `^20.19.0`, `^22.12.0`, or `>=24.0.0`
+- Node.js `24.24.0`
 - npm 10 or later
 - The exact approved `@nexcoderw/gym-db` version before persistence work begins
 - PostgreSQL and Redis only when modules requiring them are introduced
