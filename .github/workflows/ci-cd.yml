@@ -14,33 +14,55 @@ concurrency:
   group: gym-api-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  DB_REVISION: 61666c4de0213ec2257562f3f659268b984f2093
+
 jobs:
   verify:
     name: Verify API
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    outputs:
+      checksum: ${{ steps.bundle.outputs.checksum }}
+      artifact: ${{ steps.publish.outputs.artifact-id }}
     steps:
       - name: Check out database package
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           repository: nexcoderw/gym-db
-          ref: main
+          ref: ${{ env.DB_REVISION }}
           token: ${{ secrets.DB_REPOSITORY_READ_TOKEN }}
           path: db
 
       - name: Check out API
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           path: api
 
+      - name: Scan checked-out sources for secrets
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o scanner.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  scanner.tar.gz' | sha256sum -c -
+          tar -xzf scanner.tar.gz gitleaks
+          ./gitleaks dir --redact --no-banner "$GITHUB_WORKSPACE"
+
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 20.20.2
+          node-version-file: api/.nvmrc
           cache: npm
           cache-dependency-path: |
             db/package-lock.json
             api/package-lock.json
+
+      - name: Check locked dependencies for high and critical advisories
+        run: |
+          npm --prefix db audit --audit-level=high
+          npm --prefix api audit --audit-level=high
 
       - name: Build database dependency
         working-directory: db
@@ -48,13 +70,24 @@ jobs:
           NODE_ENV: production
           DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/gym_ci
         run: |
+          test "$(git rev-parse HEAD)" = "$DB_REVISION"
           npm ci --include=dev
           npm run prisma:generate
           npm run build
 
       - name: Install locked API dependencies
         working-directory: api
-        run: npm ci --include=dev
+        run: |
+          set -euo pipefail
+          npm ci --include=dev
+          # Replace the development link before tests so releases own their DB runtime.
+          package=node_modules/@nexcoderw/gym-db
+          test "$(realpath "$package")" = "$(realpath ../db)"
+          unlink "$package"
+          mkdir "$package"
+          cp -a ../db/{dist,node_modules,package.json} "$package/"
+          echo "$DB_REVISION" > "$package/REVISION"
+          node --input-type=module -e "await import('@nexcoderw/gym-db')"
 
       - name: Check formatting
         working-directory: api
@@ -80,6 +113,42 @@ jobs:
         working-directory: api
         run: npm run build
 
+      - name: Verify and package the tested runtime
+        id: bundle
+        working-directory: api
+        run: |
+          set -euo pipefail
+          test -s dist/main.js
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          bash -n scripts/deploy-production.sh
+          echo "$GITHUB_SHA" > RELEASE_COMMIT
+          tar --exclude='.next/cache' --exclude='.env' --exclude='.env.*' -czf "$RUNNER_TEMP/release.tgz" RELEASE_COMMIT dist node_modules
+          # Inspect the actual archive, including dependencies, before it can be published.
+          "$RUNNER_TEMP/gitleaks" dir --redact --no-banner --max-archive-depth=2 "$RUNNER_TEMP/release.tgz"
+          archive=$(mktemp /tmp/gym-release.XXXXXXXXXX)
+          mv "$RUNNER_TEMP/release.tgz" "$archive"
+          checksum=$(sha256sum "$archive" | cut -d ' ' -f1)
+          verify=(bash scripts/deploy-production.sh --verify-only "$GITHUB_SHA" ci "$archive")
+          "${verify[@]}" "$checksum" "$DB_REVISION"
+          # A rejected digest is expected here.
+          if "${verify[@]}" "$(printf '%064d' 0)" "$DB_REVISION" >/dev/null 2>&1; then
+            echo 'Corrupt checksum accepted' >&2
+            exit 1
+          fi
+          mv "$archive" "$RUNNER_TEMP/release.tgz"
+          echo "checksum=$checksum" >> "$GITHUB_OUTPUT"
+
+      - name: Publish verified release
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        id: publish
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runtime-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release.tgz
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+
   deploy:
     name: Deploy API
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
@@ -89,42 +158,45 @@ jobs:
     environment:
       name: production
       url: https://api.mucyora.rw/api/v1/health/live
-    env:
-      SSH_HOST: ${{ vars.PRODUCTION_SSH_HOST }}
-      SSH_PORT: ${{ vars.PRODUCTION_SSH_PORT || '22' }}
-      SSH_USER: ${{ vars.PRODUCTION_SSH_USER }}
-      SSH_PRIVATE_KEY: ${{ secrets.PRODUCTION_SSH_PRIVATE_KEY }}
-      SSH_KNOWN_HOSTS: ${{ secrets.PRODUCTION_SSH_KNOWN_HOSTS }}
     steps:
       - name: Check out deployment script
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Configure production SSH
+      - name: Download this run's verified runtime
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact }}
+          merge-multiple: true
+          digest-mismatch: error
+          path: ${{ runner.temp }}
+
+      - name: Deploy the verified archive over SSH
+        env:
+          CHECKSUM: ${{ needs.verify.outputs.checksum }}
+          SSH_HOST: ${{ vars.PRODUCTION_SSH_HOST }}
+          SSH_PORT: ${{ vars.PRODUCTION_SSH_PORT || '22' }}
+          SSH_USER: ${{ vars.PRODUCTION_SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.PRODUCTION_SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.PRODUCTION_SSH_KNOWN_HOSTS }}
         run: |
           set -euo pipefail
-          : "${SSH_HOST:?Missing PRODUCTION_SSH_HOST environment variable}"
-          : "${SSH_USER:?Missing PRODUCTION_SSH_USER environment variable}"
-          : "${SSH_PRIVATE_KEY:?Missing PRODUCTION_SSH_PRIVATE_KEY secret}"
-          : "${SSH_KNOWN_HOSTS:?Missing PRODUCTION_SSH_KNOWN_HOSTS secret}"
-          install -m 700 -d "$HOME/.ssh"
-          printf '%s\n' "$SSH_PRIVATE_KEY" > "$HOME/.ssh/deploy_key"
-          chmod 600 "$HOME/.ssh/deploy_key"
-          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
-          chmod 600 "$HOME/.ssh/known_hosts"
-
-      - name: Deploy exact API commit
-        run: |
-          set -euo pipefail
-          ssh \
-            -i "$HOME/.ssh/deploy_key" \
-            -p "$SSH_PORT" \
-            -o BatchMode=yes \
-            -o IdentitiesOnly=yes \
-            -o StrictHostKeyChecking=yes \
-            "$SSH_USER@$SSH_HOST" \
-            "bash -s -- '$GITHUB_SHA' '$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT'" \
+          umask 077
+          [[ "$CHECKSUM" =~ ^[0-9a-f]{64}$ ]]
+          echo "$CHECKSUM  $RUNNER_TEMP/release.tgz" | sha256sum -c -
+          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ && "$SSH_PORT" =~ ^[0-9]+$ ]]
+          [[ "$SSH_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]]
+          keys=$(mktemp -d)
+          trap 'rm -f "$keys/key" "$keys/hosts"' EXIT
+          printf '%s\n' "${SSH_PRIVATE_KEY:?}" > "$keys/key"
+          printf '%s\n' "${SSH_KNOWN_HOSTS:?}" > "$keys/hosts"
+          unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
+          remote=(ssh -i "$keys/key" -p "$SSH_PORT" -o BatchMode=yes -o IdentitiesOnly=yes
+            -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$keys/hosts" "$SSH_USER@$SSH_HOST")
+          archive=$("${remote[@]}" 'umask 077; file=$(mktemp /tmp/gym-release.XXXXXXXXXX) && cat > "$file" && echo "$file"' < "$RUNNER_TEMP/release.tgz")
+          [[ "$archive" =~ ^/tmp/gym-release\.[A-Za-z0-9]{10}$ ]]
+          trap '"${remote[@]}" "rm -f -- $archive" || true; rm -f "$keys/key" "$keys/hosts"' EXIT
+          "${remote[@]}" \
+            "bash -s -- '$GITHUB_SHA' '$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT' '$archive' '$CHECKSUM' '$DB_REVISION'" \
             < scripts/deploy-production.sh
-
-      - name: Remove ephemeral SSH material
-        if: always()
-        run: rm -f "$HOME/.ssh/deploy_key" "$HOME/.ssh/known_hosts"
