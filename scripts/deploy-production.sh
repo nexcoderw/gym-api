@@ -3,6 +3,12 @@ set -Eeuo pipefail
 
 umask 077
 
+verify_only=0
+if [[ "${1:-}" == --verify-only ]]; then
+	verify_only=1
+	shift
+fi
+
 target_sha="${1:-}"
 run_reference="${2:-manual}"
 
@@ -14,6 +20,45 @@ fi
 if [[ ! "$run_reference" =~ ^[A-Za-z0-9._-]+$ ]]; then
 	echo 'The deployment run reference contains unsupported characters.' >&2
 	exit 2
+fi
+
+archive="${3:-}"
+checksum="${4:-}"
+[[ "$archive" =~ ^/tmp/gym-release\.[A-Za-z0-9]{10}$ && -f "$archive" && ! -L "$archive" && -O "$archive" ]]
+[[ "$checksum" =~ ^[0-9a-f]{64}$ ]]
+printf '%s  %s\n' "$checksum" "$archive" | shasum -a 256 -c -
+
+verify_runtime() {
+	local root="$1"
+	test "$(cat "$root/RELEASE_COMMIT")" = "$target_sha"
+	test -s "$root/dist/main.js"
+	test -d "$root/node_modules"
+	local package="$root/node_modules/@nexcoderw/gym-db"
+	test ! -L "$package"
+	test -s "$package/dist/index.js"
+	test "$(cat "$package/REVISION")" = "$database_sha"
+	local env_files
+	env_files="$(find "$root/dist" "$root/node_modules" \( -name .env -o -name '.env.*' \) -print)"
+	if [[ -n "$env_files" ]]; then
+		echo 'Environment file detected in release.' >&2
+		exit 1
+	fi
+}
+
+database_sha="${5:-}"
+[[ "$database_sha" =~ ^[0-9a-f]{40}$ ]]
+
+if ((verify_only)); then
+	scratch="$(mktemp -d)"
+	trap 'rm -rf -- "$scratch"' EXIT
+	tar -xzf "$archive" -C "$scratch"
+	verify_runtime "$scratch"
+	exit 0
+fi
+
+if [[ "$(node -p 'process.versions.node')" != 24.24.0 || "$(uname -sm)" != 'Linux x86_64' ]]; then
+	echo 'Release requires Node.js 24.24.0 on Linux x86_64.' >&2
+	exit 1
 fi
 
 if [[ "$(id -un)" != 'mucyora' ]]; then
@@ -28,7 +73,6 @@ releases_root="$application_root/releases"
 component_releases="$releases_root/api"
 release_id="$(date -u +%Y%m%dT%H%M%SZ)-${target_sha:0:12}-$run_reference"
 release_directory="$component_releases/$release_id"
-staged_database_repository="$release_directory/source/db"
 staged_repository="$release_directory/source/api"
 rollback_directory="$release_directory/rollback"
 old_commit=''
@@ -70,25 +114,8 @@ cleanup_release_history() {
 		fi
 	done
 
-	for candidate in "$releases_root"/*; do
-		[[ -d "$candidate" ]] || continue
-		case "$(basename "$candidate")" in
-			db | api | manager) ;;
-			*)
-				if ! rm -rf -- "$candidate"; then
-					echo "Unable to remove legacy release: $candidate" >&2
-					cleanup_status=1
-				fi
-				;;
-		esac
-	done
-
 	if ! git -C "$live_repository" worktree prune; then
 		echo 'Unable to prune API deployment worktrees.' >&2
-		cleanup_status=1
-	fi
-	if ! git -C "$live_database_repository" worktree prune; then
-		echo 'Unable to prune database dependency worktrees.' >&2
 		cleanup_status=1
 	fi
 
@@ -124,7 +151,6 @@ on_exit() {
 		fi
 		rm -rf -- "$release_directory"
 		git -C "$live_repository" worktree prune || true
-		git -C "$live_database_repository" worktree prune || true
 	elif ((promotion_complete == 1)); then
 		if ! cleanup_release_history; then
 			echo 'API deployment succeeded, but release cleanup needs attention.' >&2
@@ -149,34 +175,12 @@ git -C "$live_repository" fetch --prune origin main
 git -C "$live_repository" cat-file -e "$target_sha^{commit}"
 git -C "$live_repository" merge-base --is-ancestor "$target_sha" origin/main
 old_commit="$(git -C "$live_repository" rev-parse HEAD)"
-database_sha="$(git -C "$live_database_repository" rev-parse HEAD)"
+git -C "$live_database_repository" merge-base --is-ancestor "$database_sha" HEAD
 
 install -d -m 750 "$release_directory/source"
-git -C "$live_database_repository" worktree add --detach \
-	"$staged_database_repository" "$database_sha"
 git -C "$live_repository" worktree add --detach "$staged_repository" "$target_sha"
-install -m 600 "$live_database_repository/.env.production" \
-	"$staged_database_repository/.env.production"
-install -m 600 "$live_repository/.env.production" "$staged_repository/.env.production"
-
-(
-	cd "$staged_database_repository"
-	npx --yes npm@10.8.2 ci --include=dev
-	NODE_ENV=production npm run prisma:generate
-	npm run build
-)
-
-(
-	cd "$staged_repository"
-	npx --yes npm@10.8.2 ci --include=dev
-	npm run format:check
-	npm run lint
-	npm run typecheck
-	npm run test:unit
-	npm run test:e2e
-	npm run build
-	test -f dist/main.js
-)
+tar -xzf "$archive" --no-same-owner -C "$staged_repository"
+verify_runtime "$staged_repository"
 
 cp -a "$staged_repository/dist" "$live_repository/dist.next-$release_id"
 cp -a "$staged_repository/node_modules" "$live_repository/node_modules.next-$release_id"
