@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Only use the fresh container's loopback port. Never accept an external test target.
+unset TEST_MIGRATION_DATABASE_URL DATABASE_URL DIRECT_DATABASE_URL SHADOW_DATABASE_URL
+unset BOOTSTRAP_POSTGRES_TESTS GYM_EMPTY_SCHEMA GYM_EPHEMERAL_LEDGER
+export NODE_ENV=test
+marker=$(node -p 'crypto.randomUUID()')
+password=$(node -p 'crypto.randomUUID()')
+owner=$(node -p 'crypto.randomUUID()')
+container=$(docker run -d --rm --tmpfs /var/lib/postgresql -p 127.0.0.1::5432 \
+	-e POSTGRES_DB=gym_test -e POSTGRES_PASSWORD="$(node -p 'crypto.randomUUID()')" \
+	postgres:18-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0)
+trap 'docker stop -t 5 "$container" >/dev/null' EXIT
+port=$(docker port "$container" 5432/tcp)
+[[ "$port" =~ ^127\.0\.0\.1:[0-9]+$ ]]
+for attempt in {1..60}; do
+	if docker exec "$container" pg_isready -h 127.0.0.1 -U postgres -d gym_test >/dev/null; then
+		break
+	fi
+	sleep 1
+done
+sql=(docker exec -i "$container" psql -X -U postgres -d gym_test -v ON_ERROR_STOP=1)
+"${sql[@]}" <<SQL
+CREATE ROLE gym_migrator LOGIN PASSWORD '$owner';
+CREATE ROLE gym_test LOGIN PASSWORD '$password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+ALTER DATABASE gym_test OWNER TO gym_migrator;
+COMMENT ON DATABASE gym_test IS 'nexcode-gym:disposable-integration-test:$marker';
+REVOKE ALL ON DATABASE gym_test FROM PUBLIC;
+GRANT CONNECT ON DATABASE gym_test TO gym_test;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+GRANT USAGE ON SCHEMA public TO gym_test;
+ALTER ROLE gym_test SET statement_timeout = '15s';
+SQL
+export TEST_DATABASE_MARKER="$marker" TEST_DATABASE_URL="postgresql://gym_test:$password@$port/gym_test"
+export OWNER_DASHBOARD_POSTGRES_TESTS=1
+GYM_EMPTY_SCHEMA=1 npm run test:integration -- --runTestsByPath \
+	test/integration/owner-dashboard-analytics-postgres.integration.spec.ts
+(
+	cd "../db"
+	export TEST_MIGRATION_DATABASE_URL="postgresql://gym_migrator:$owner@$port/gym_test"
+	npm run migration:test:deploy
+	node node_modules/prisma/build/index.js migrate status --config prisma.test.config.ts
+)
+unset owner
+"${sql[@]}" <<'SQL'
+GRANT SELECT ON public.owner_sessions, public.platform_admin_sessions TO gym_test;
+GRANT SELECT, INSERT ON public.organizations, public.users, public.organization_members,
+	public.organization_membership_plans, public.organization_member_subscriptions,
+	public.organization_payments, public.organization_payment_allocations,
+	public.organization_payment_audit_events, public.organization_payment_refunds TO gym_test;
+GRANT UPDATE ON public.organization_member_subscriptions TO gym_test;
+SELECT format('GRANT USAGE ON TYPE %s TO gym_test', oid::regtype)
+FROM pg_type WHERE typnamespace = 'public'::regnamespace AND typtype = 'e' \gexec
+SQL
+GYM_EPHEMERAL_LEDGER=1 npm run test:integration -- --testPathIgnorePatterns=platform-bootstrap-postgres
