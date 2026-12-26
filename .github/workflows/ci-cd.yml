@@ -109,6 +109,10 @@ jobs:
         working-directory: api
         run: npm run test:e2e
 
+      - name: Verify migrations and restricted PostgreSQL integration
+        working-directory: api
+        run: bash scripts/test-postgres.sh
+
       - name: Build API
         working-directory: api
         run: npm run build
@@ -157,7 +161,7 @@ jobs:
     timeout-minutes: 75
     environment:
       name: production
-      url: https://api.mucyora.rw/api/v1/health/live
+      url: https://api.mucyora.rw/api/v1/health/ready
     steps:
       - name: Check out deployment script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
