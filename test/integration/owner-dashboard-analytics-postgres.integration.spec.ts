@@ -8,11 +8,14 @@ import {
 	OrganizationPaymentStatus,
 	OrganizationStatus,
 	PrismaService,
+	TenantTransactionService,
 	type Prisma,
-	type TenantTransactionService,
 } from '@nexcoderw/gym-db';
 
+import { HealthService } from '../../src/modules/health/health.service.js';
+import { ReadinessService } from '../../src/modules/health/readiness.service.js';
 import { OwnerDashboardAnalyticsService } from '../../src/modules/owner/dashboard/owner-dashboard-analytics.service.js';
+import { OwnerPaymentsService } from '../../src/modules/owner/payments/owner-payments.service.js';
 import { OwnerPaymentReportsService } from '../../src/modules/owner/reports/owner-payment-reports.service.js';
 
 // Never connect during the ordinary suite. The opt-in target must be the marked gym_test DB.
@@ -22,12 +25,16 @@ jest.setTimeout(120_000);
 
 postgresDescribe('owner dashboard aggregates in disposable PostgreSQL', () => {
 	let prisma: PrismaService;
-	const gymId = randomUUID();
-	const otherGymId = randomUUID();
-	const actorId = randomUUID();
-	const memberIds = [randomUUID(), randomUUID(), randomUUID()] as const;
-	const planIds = [randomUUID(), randomUUID(), randomUUID()] as const;
-	const subscriptionIds = [randomUUID(), randomUUID(), randomUUID()] as const;
+	function fixtureIds() {
+		return {
+			gymId: randomUUID(),
+			otherGymId: randomUUID(),
+			actorId: randomUUID(),
+			memberIds: [randomUUID(), randomUUID(), randomUUID()] as const,
+			planIds: [randomUUID(), randomUUID(), randomUUID()] as const,
+			subscriptionIds: [randomUUID(), randomUUID(), randomUUID()] as const,
+		};
+	}
 	const paymentIds = [
 		randomUUID(),
 		randomUUID(),
@@ -43,7 +50,6 @@ postgresDescribe('owner dashboard aggregates in disposable PostgreSQL', () => {
 		randomUUID(),
 	] as const;
 	const refundId = randomUUID();
-	const context = { organizationId: gymId, actorUserId: actorId, requestId: randomUUID() };
 	let verified = false;
 	let disconnect: (() => Promise<void>) | undefined;
 
@@ -119,6 +125,18 @@ postgresDescribe('owner dashboard aggregates in disposable PostgreSQL', () => {
 		await disconnect?.();
 	});
 
+	if (process.env.GYM_EMPTY_SCHEMA === '1') {
+		it('rejects the empty schema while liveness remains available', async () => {
+			await expect(new ReadinessService(prisma).check()).rejects.toMatchObject({ status: 503 });
+			expect(new HealthService().getLiveness().status).toBe('ok');
+		});
+		return;
+	}
+
+	it('accepts the migrated schema through the restricted role', async () => {
+		await expect(new ReadinessService(prisma).check()).resolves.toEqual({ status: 'ready' });
+	});
+
 	it('reconciles selected and comparison totals while excluding another gym', async () => {
 		if (!verified) throw new Error('The test database was not verified.');
 		const rollback = new Error('ROLL_BACK_DASHBOARD_FIXTURE');
@@ -126,7 +144,13 @@ postgresDescribe('owner dashboard aggregates in disposable PostgreSQL', () => {
 		try {
 			await prisma.$transaction(
 				async (transaction) => {
-					await seedFixture(transaction);
+					const ids = fixtureIds();
+					const context = {
+						organizationId: ids.gymId,
+						actorUserId: ids.actorId,
+						requestId: randomUUID(),
+					};
+					await seedFixture(transaction, ids);
 					await transaction.$executeRaw`SET CONSTRAINTS ALL IMMEDIATE`;
 					// Both services must read the same uncommitted fixture; the ledger is append-only.
 					const tenants = {
@@ -184,7 +208,53 @@ postgresDescribe('owner dashboard aggregates in disposable PostgreSQL', () => {
 		expect(assertionsCompleted).toBe(true);
 	});
 
-	async function seedFixture(transaction: Prisma.TransactionClient): Promise<void> {
+	// Concurrent transactions require committed fixtures. Only the one-run CI container may
+	// retain immutable payment history until the entire disposable volume is destroyed.
+	if (process.env.GYM_EPHEMERAL_LEDGER === '1') {
+		it('returns one payment for concurrent retries and denies a different gym', async () => {
+			if (!verified || new URL(process.env.TEST_DATABASE_URL ?? '').hostname !== '127.0.0.1') {
+				throw new Error('A verified loopback test database is required.');
+			}
+			const ids = fixtureIds();
+			const { gymId, otherGymId, actorId, memberIds, subscriptionIds } = ids;
+			const context = { organizationId: gymId, actorUserId: actorId, requestId: randomUUID() };
+			await prisma.$transaction((transaction) => seedFixture(transaction, ids, true));
+			const payments = new OwnerPaymentsService(new TenantTransactionService(prisma));
+			const key = randomUUID();
+			const input = {
+				memberId: memberIds[0],
+				subscriptionId: subscriptionIds[0],
+				method: OrganizationPaymentMethod.CASH,
+				amount: 10000,
+				occurredAt: new Date(Date.now() - 1000).toISOString(),
+			};
+			const [first, second] = await Promise.all([
+				payments.create(context, input, key),
+				payments.create({ ...context, requestId: randomUUID() }, input, key),
+			]);
+			expect(second.id).toBe(first.id);
+			expect(second.receiptNumber).toBe(first.receiptNumber);
+			const where = { organizationId: gymId, idempotencyKey: key };
+			expect(await prisma.organizationPayment.count({ where })).toBe(1);
+			expect(await prisma.organizationPaymentAuditEvent.count({ where })).toBe(1);
+			expect(
+				await prisma.organizationPaymentAllocation.count({ where: { paymentId: first.id } }),
+			).toBe(1);
+			await expect(payments.create(context, { ...input, amount: 1 }, key)).rejects.toMatchObject({
+				status: 409,
+			});
+			const other = { ...context, organizationId: otherGymId };
+			await expect(payments.get(other, first.id)).rejects.toMatchObject({ status: 404 });
+			await expect(payments.create(other, input, key)).rejects.toMatchObject({ status: 404 });
+		});
+	}
+
+	async function seedFixture(
+		transaction: Prisma.TransactionClient,
+		ids: ReturnType<typeof fixtureIds>,
+		subscriptionsOnly = false,
+	): Promise<void> {
+		const { gymId, otherGymId, actorId, memberIds, planIds, subscriptionIds } = ids;
 		const september = new Date('2026-09-25T08:00:00Z');
 		const october = new Date('2026-10-02T08:00:00Z');
 		await transaction.organization.createMany({
@@ -308,6 +378,7 @@ postgresDescribe('owner dashboard aggregates in disposable PostgreSQL', () => {
 				createdByUserId: actorId,
 			})),
 		});
+		if (subscriptionsOnly) return;
 		const payments = [
 			{
 				id: paymentIds[0],
