@@ -18,6 +18,27 @@ Update `DB_REVISION` in the workflow only after reviewing the full DB commit. Us
 `DB_REPOSITORY_READ_TOKEN` scoped to `gym-db`. Deploy compatible DB migrations first. The API tests
 and ships a private copy of that revision, independent of the live DB package directory.
 
+## Readiness and isolated verification
+
+Use `GET /api/v1/health/live` for process checks and `GET /api/v1/health/ready` for traffic and
+release checks. Readiness returns HTTP 200 with `{"status":"ready"}` or a sanitized 503 with code
+`SERVICE_NOT_READY`. Concurrent probes share one database query. Each caller waits up to 1.5 seconds.
+The runtime role must be able to read the session, member, subscription and payment columns in the
+probe. It checks the payment retry index and synthetic member constraint without reading tenant
+records or migration history. Update these checks when a release needs new schema features.
+
+Deployment requires a local and public HTTP 200. A failed check triggers runtime rollback. When
+upgrading from a version without readiness, check the restored service through liveness manually.
+Investigate connectivity, runtime grants and DB migration status before retrying.
+
+From `api/api`, run `bash scripts/test-postgres.sh` with Docker running, locked dependencies in
+both repositories and a generated, built sibling `../db` matching the workflow pin. Use clean
+checkouts without local environment files. The script uses a fresh PostgreSQL 18 container and
+random credentials. It checks the empty schema, applies existing DB migrations and runs integration
+tests with a restricted role. The analytics fixture rolls back. The concurrent payment test commits
+fictional rows only in this disposable container, which is removed on exit. Never enable
+`GYM_EPHEMERAL_LEDGER` on a shared database. First-owner bootstrap uses its own separate profile.
+
 ## Implemented foundation
 
 - URI versioning under `/api/v1`
