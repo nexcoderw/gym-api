@@ -214,6 +214,34 @@ describe('owner registration payment', () => {
 
 	afterEach(async () => module?.close());
 
+	it('replays a payment that settled the balance while the retry waited for its lock', async () => {
+		const input = {
+			memberId: MEMBER_ID,
+			subscriptionId: SUBSCRIPTION_ID,
+			amount: 30000,
+			method: OrganizationPaymentMethod.CASH,
+			occurredAt: AT.toISOString(),
+		};
+		const subscription = { id: SUBSCRIPTION_ID, price_rwf: 30_000n };
+		lock.mockReset()
+			.mockResolvedValueOnce([subscription])
+			.mockResolvedValueOnce([{ recordedAt: AT }]);
+		await service.create(CONTEXT, input, KEY);
+		const fingerprint = createPayment.mock.calls[0]?.[0].data.requestFingerprint;
+		if (!fingerprint) throw new Error('Missing payment fingerprint.');
+		lock.mockResolvedValueOnce([subscription]);
+		findPayment.mockResolvedValueOnce(null).mockResolvedValueOnce({
+			...PAYMENT,
+			requestFingerprint: fingerprint,
+		});
+		transaction.organizationPaymentAllocation.aggregate.mockResolvedValue({
+			_sum: { amountRwf: 30_000n },
+		});
+		await expect(service.create(CONTEXT, input, KEY)).resolves.toMatchObject({ id: PAYMENT.id });
+		expect(createPayment).toHaveBeenCalledTimes(1);
+		expect(audit).toHaveBeenCalledTimes(1);
+	});
+
 	it('stores member registration and payment using database timestamps', async () => {
 		const result = await service.registerPayment(CONTEXT, INPUT, KEY);
 
