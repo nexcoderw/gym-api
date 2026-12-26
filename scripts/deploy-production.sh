@@ -87,13 +87,18 @@ service_command() {
 	sudo -n /usr/bin/systemctl "$@" mucyora-api
 }
 
+check_readiness() {
+	local status
+	status=$(curl --fail --silent --show-error --max-time "$1" --output /dev/null \
+		--write-out '%{http_code}' "$2/api/v1/health/ready") || return 1
+	[[ "$status" == 200 ]]
+}
+
 wait_for_api() {
 	local attempt
 
 	for attempt in $(seq 1 30); do
-		if service_command is-active --quiet &&
-			curl --fail --silent --show-error --output /dev/null \
-				http://127.0.0.1:3100/api/v1/health/live; then
+		if service_command is-active --quiet && check_readiness 3 http://127.0.0.1:3100; then
 			return 0
 		fi
 		sleep 2
@@ -196,8 +201,7 @@ mv "$live_repository/node_modules.next-$release_id" "$live_repository/node_modul
 service_command start
 
 wait_for_api
-curl --fail --silent --show-error --output /dev/null \
-	https://api.mucyora.rw/api/v1/health/live
+check_readiness 5 https://api.mucyora.rw
 
 promotion_complete=1
 printf 'API deployed at %s with database package %s\n' "$target_sha" "$database_sha"
