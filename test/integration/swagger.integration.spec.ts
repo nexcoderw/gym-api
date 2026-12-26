@@ -30,6 +30,14 @@ describe('OpenAPI integration', () => {
 		expect(operation?.responses['429']).toBeDefined();
 	});
 
+	it('documents readiness separately from liveness', () => {
+		const operation = createOpenApiDocument(application).paths['/health/ready']?.get;
+		expect(operation?.summary).toBe('Check API readiness');
+		for (const status of ['200', '429', '503']) {
+			expect(operation?.responses[status]).toBeDefined();
+		}
+	});
+
 	it('documents every platform authentication endpoint', () => {
 		const document = createOpenApiDocument(application);
 
