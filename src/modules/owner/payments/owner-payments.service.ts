@@ -515,6 +515,15 @@ async function recordPayment(
 	});
 
 	if ((allocated._sum.amountRwf ?? 0n) + BigInt(input.amount) > subscription.price_rwf) {
+		// A matching command may have committed while this transaction waited for the lock.
+		const replay = await paymentReplay(
+			transaction,
+			context.organizationId,
+			input.idempotencyKey,
+			input.fingerprint,
+		);
+		if (replay !== null) return replay;
+
 		throw paymentConflict(
 			'PAYMENT_EXCEEDS_BALANCE',
 			'This amount is greater than the remaining registration balance.',
