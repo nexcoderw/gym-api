@@ -215,14 +215,14 @@ export function validateEnvironment(input: Record<string, unknown>): Environment
 		throw new Error('PLATFORM_AUTH_COOKIE_SECURE must be true in production.');
 	}
 
-	const singleInstance = parseBoolean(
-		input.PLATFORM_AUTH_SINGLE_INSTANCE,
-		'PLATFORM_AUTH_SINGLE_INSTANCE',
-		nodeEnvironment !== 'production',
+	const ingressConfigured = parseBoolean(
+		input.RATE_LIMIT_INGRESS_CONFIGURED,
+		'RATE_LIMIT_INGRESS_CONFIGURED',
+		false,
 	);
-	if (nodeEnvironment === 'production' && !singleInstance) {
+	if (nodeEnvironment === 'production' && !ingressConfigured) {
 		throw new Error(
-			'Production requires PLATFORM_AUTH_SINGLE_INSTANCE=true until distributed authentication throttling is implemented.',
+			'Production requires RATE_LIMIT_INGRESS_CONFIGURED=true after ingress verification.',
 		);
 	}
 
@@ -492,7 +492,7 @@ export function validateEnvironment(input: Record<string, unknown>): Environment
 			1,
 			20,
 		),
-		PLATFORM_AUTH_SINGLE_INSTANCE: singleInstance,
+		RATE_LIMIT_INGRESS_CONFIGURED: ingressConfigured,
 		PLATFORM_AUTH_EMAIL_OTP_ENABLED: emailOtpEnabled,
 		ORGANIZATION_PORTAL_ORIGIN: organizationPortalPolicy.fixedOrigin,
 		ORGANIZATION_PORTAL_BASE_DOMAIN: organizationPortalPolicy.baseDomain,
