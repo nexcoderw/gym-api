@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 
+import { RateLimitModule } from '../../../infrastructure/rate-limit/rate-limit.module.js';
 import { PlatformAuthModule } from '../../platform/auth/platform-auth.module.js';
 import { OwnerAuthController } from './owner-auth.controller.js';
 import { OwnerCookieService } from './owner-cookie.service.js';
@@ -11,7 +12,7 @@ import { OwnerSessionService } from './owner-session.service.js';
 import { OwnerTokenService } from './owner-token.service.js';
 
 @Module({
-	imports: [PlatformAuthModule],
+	imports: [PlatformAuthModule, RateLimitModule],
 	controllers: [OwnerAuthController],
 	providers: [
 		OwnerCookieService,
