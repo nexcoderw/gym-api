@@ -95,13 +95,9 @@ export class PlatformAuthController {
 	})
 	async login(
 		@Body() input: PlatformLoginDto,
-		@Req() request: PlatformRequest,
 		@Res({ passthrough: true }) response: Response,
 	): Promise<PlatformMfaChallengeResponseDto> {
-		const result = await this.loginService.login(
-			input,
-			request.socket.remoteAddress ?? 'unavailable',
-		);
+		const result = await this.loginService.login(input);
 		this.cookies.setCsrf(response, result.csrfToken, new Date(result.expiresAt));
 		return result;
 	}
