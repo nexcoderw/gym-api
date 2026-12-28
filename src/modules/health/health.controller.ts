@@ -4,8 +4,8 @@ import {
 	ApiOperation,
 	ApiServiceUnavailableResponse,
 	ApiTags,
-	ApiTooManyRequestsResponse,
 } from '@nestjs/swagger';
+import { SkipThrottle } from '@nestjs/throttler';
 
 import { ApiErrorResponseDto } from '../../common/dto/api-error-response.dto.js';
 import { LivenessResponseDto } from './dto/liveness-response.dto.js';
@@ -21,6 +21,7 @@ export class HealthController {
 	) {}
 
 	@Get('ready')
+	@SkipThrottle()
 	@Header('Cache-Control', 'no-store')
 	@ApiOperation({
 		summary: 'Check API readiness',
@@ -34,22 +35,18 @@ export class HealthController {
 		},
 	})
 	@ApiServiceUnavailableResponse({ type: ApiErrorResponseDto })
-	@ApiTooManyRequestsResponse({ type: ApiErrorResponseDto })
 	getReadiness(): Promise<{ status: 'ready' }> {
 		return this.readiness.check();
 	}
 
 	@Get('live')
+	@SkipThrottle()
 	@ApiOperation({
 		summary: 'Check process liveness',
 		description:
 			'Confirms that the API process can serve HTTP. It does not assert database readiness.',
 	})
 	@ApiOkResponse({ description: 'The API process is alive.', type: LivenessResponseDto })
-	@ApiTooManyRequestsResponse({
-		description: 'The caller exceeded the request limit.',
-		type: ApiErrorResponseDto,
-	})
 	getLiveness(): LivenessResponseDto {
 		return this.healthService.getLiveness();
 	}
