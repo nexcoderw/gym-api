@@ -14,8 +14,8 @@ Secrets live in managed configuration, rotate, and never enter logs or Git. Webh
 timestamp/replay, idempotency, and payload validation before state change. Outbound integrations use
 allowlisted endpoints and deadlines to reduce SSRF and resource exhaustion.
 
-Tenant authentication, tenant resolution, database readiness, administrator enrollment, distributed
-authentication throttling, and tamper-resistant audit persistence remain future work. Ordinary
+Shared PostgreSQL quotas protect application operations alongside required network limits at the
+[trusted ingress](../runbooks/rate-limits.md). Tamper-resistant audit persistence remains future work. Ordinary
 security logs must not be represented as an audit system.
 
 ## Owner invitation delivery boundary
