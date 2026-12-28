@@ -1,4 +1,6 @@
 import { Module } from '@nestjs/common';
+
+import { RateLimitModule } from '../../../infrastructure/rate-limit/rate-limit.module.js';
 import { ResendEmailService } from '../../../infrastructure/email/resend-email.service.js';
 import { PlatformEmailOtpService } from './platform-email-otp.service.js';
 
@@ -16,6 +18,7 @@ import { PlatformTokenService } from './platform-token.service.js';
 import { PlatformTotpService } from './platform-totp.service.js';
 
 @Module({
+	imports: [RateLimitModule],
 	controllers: [PlatformAuthController],
 	providers: [
 		ResendEmailService,
