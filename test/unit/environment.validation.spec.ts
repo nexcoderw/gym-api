@@ -24,7 +24,7 @@ describe('validateEnvironment', () => {
 			PLATFORM_AUTH_MFA_MAX_ATTEMPTS: 5,
 			PLATFORM_AUTH_LOGIN_ATTEMPT_WINDOW_MS: 900_000,
 			PLATFORM_AUTH_LOGIN_ATTEMPT_LIMIT: 5,
-			PLATFORM_AUTH_SINGLE_INSTANCE: true,
+			RATE_LIMIT_INGRESS_CONFIGURED: false,
 			PLATFORM_AUTH_EMAIL_OTP_ENABLED: false,
 			ORGANIZATION_PORTAL_ORIGIN: 'http://localhost:4001',
 			ORGANIZATION_PORTAL_BASE_DOMAIN: null,
@@ -99,6 +99,17 @@ describe('validateEnvironment', () => {
 		).toThrow('CORS_ORIGINS must contain HTTP origins without paths.');
 	});
 
+	it('requires verified ingress in production even with the previous replica flag', () => {
+		expect(() =>
+			validateEnvironment({
+				NODE_ENV: 'production',
+				CORS_ORIGINS: 'https://admin.gym.rw',
+				PLATFORM_ADMIN_ORIGIN: 'https://admin.gym.rw',
+				PLATFORM_AUTH_SINGLE_INSTANCE: 'true',
+			}),
+		).toThrow('RATE_LIMIT_INGRESS_CONFIGURED=true');
+	});
+
 	it('disables production Swagger by default', () => {
 		const configuration = validateEnvironment({
 			NODE_ENV: 'production',
@@ -108,7 +119,7 @@ describe('validateEnvironment', () => {
 			PLATFORM_AUTH_DUMMY_PASSWORD_HASH:
 				'$argon2id$v=19$m=65536,t=3,p=1$c3ludGhldGljLXNhbHQ$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
 			PLATFORM_AUTH_TOKEN_PEPPER: 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=',
-			PLATFORM_AUTH_SINGLE_INSTANCE: 'true',
+			RATE_LIMIT_INGRESS_CONFIGURED: 'true',
 			PLATFORM_TOTP_KEYRING: 'production-v1=AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=',
 			PLATFORM_TOTP_ACTIVE_KEY_ID: 'production-v1',
 			ORGANIZATION_PORTAL_BASE_DOMAIN: 'gym.rw',
@@ -146,7 +157,7 @@ describe('validateEnvironment', () => {
 				PLATFORM_AUTH_DUMMY_PASSWORD_HASH:
 					'$argon2id$v=19$m=65536,t=3,p=1$c3ludGhldGljLXNhbHQ$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
 				PLATFORM_AUTH_TOKEN_PEPPER: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
-				PLATFORM_AUTH_SINGLE_INSTANCE: 'true',
+				RATE_LIMIT_INGRESS_CONFIGURED: 'true',
 				PLATFORM_TOTP_KEYRING: 'production-v1=AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=',
 				ORGANIZATION_PORTAL_BASE_DOMAIN: 'gym.rw',
 			}),
