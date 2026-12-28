@@ -73,12 +73,7 @@ export class OwnerAuthController {
 		@Req() request: OwnerRequest,
 		@Res({ passthrough: true }) response: Response,
 	): Promise<OwnerAuthenticatedResponseDto> {
-		const result = await this.loginService.login(
-			input,
-			request.socket.remoteAddress ?? 'unavailable',
-			undefined,
-			request.ownerOrganizationSlug,
-		);
+		const result = await this.loginService.login(input, undefined, request.ownerOrganizationSlug);
 		const csrfToken = this.tokens.create();
 		this.cookies.setSession(response, result.sessionToken, result.expiresAtDate);
 		this.cookies.setCsrf(response, csrfToken, result.expiresAtDate);
