@@ -27,13 +27,13 @@ describe('OpenAPI integration', () => {
 
 		expect(operation?.summary).toBe('Check process liveness');
 		expect(operation?.responses['200']).toBeDefined();
-		expect(operation?.responses['429']).toBeDefined();
+		expect(operation?.responses['429']).toBeUndefined();
 	});
 
 	it('documents readiness separately from liveness', () => {
 		const operation = createOpenApiDocument(application).paths['/health/ready']?.get;
 		expect(operation?.summary).toBe('Check API readiness');
-		for (const status of ['200', '429', '503']) {
+		for (const status of ['200', '503']) {
 			expect(operation?.responses[status]).toBeDefined();
 		}
 	});
