@@ -10,6 +10,7 @@ import {
 } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
+import { getStorageToken, ThrottlerStorageService } from '@nestjs/throttler';
 import { ORGANIZATION_ENTITLEMENT, OrganizationStatus, PrismaService } from '@nexcoderw/gym-db';
 import request from 'supertest';
 
@@ -121,6 +122,8 @@ describe('owner entitlement policy HTTP behavior (e2e)', () => {
 				{ provide: OwnerEntitlementService, useValue: { hasAllEnabled } },
 			],
 		})
+			.overrideProvider(getStorageToken())
+			.useClass(ThrottlerStorageService)
 			.overrideProvider(PrismaService)
 			.useValue({})
 			.compile();
