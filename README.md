@@ -170,7 +170,7 @@ Do not delete the old project until the new targets and human-operated checks ha
 | `PLATFORM_AUTH_COOKIE_SECURE`                       | false outside production          | Must be true in production                                              |
 | `PLATFORM_AUTH_TOKEN_PEPPER`                        | development-only test key         | Managed base64 32-byte secret in production                             |
 | `PLATFORM_TOTP_KEYRING`                             | development-only test keyring     | Managed `key-id=base64-key` rotation keyring                            |
-| `PLATFORM_AUTH_SINGLE_INSTANCE`                     | true outside production           | Required production acknowledgement until distributed throttling exists |
+| `RATE_LIMIT_INGRESS_CONFIGURED`                     | false                             | Required true in production after verifying trusted network quotas       |
 | `PLATFORM_TOTP_ACTIVE_KEY_ID`                       | `local-v1` outside production     | Keyring entry used only for new encrypted TOTP enrollments              |
 | `PLATFORM_OWNER_BOOTSTRAP_ENABLED`                  | false                             | Temporary explicit authorization for the operator-only CLI              |
 | `PLATFORM_OWNER_BOOTSTRAP_EXPECTED_DATABASE_HOST`   | none                              | Exact Neon hostname required while bootstrap is enabled                 |
@@ -348,8 +348,8 @@ must have the exact configured Origin. MFA verification and logout also echo the
 in `X-Platform-CSRF-Token`. Local HTTP uses explicitly non-prefixed, non-Secure cookies and disposable
 accounts only; production cookie requirements cannot be disabled.
 
-The current per-account authentication limiter is process-local. Production is restricted to one API
-instance through explicit configuration until a distributed limiter is implemented. Operational logs
+Owner and platform login reserve attempts in shared PostgreSQL windows. Apply the
+[rate limit rollout](docs/runbooks/rate-limits.md) before deploying the API. Operational logs
 are redacted security signals, not a complete privileged audit trail. No production administrator is
 created automatically or through HTTP. The first owner requires the separate, two-stage interactive
 CLI described in the [platform owner bootstrap runbook](docs/runbooks/platform-owner-bootstrap.md).
@@ -490,14 +490,9 @@ bootstrap-test database, never the ordinary development or production owner data
 
 ### BFF rate limiting and remaining deployment risks
 
-The API uses its socket peer for login attempt tracking; behind Next this is the BFF, not necessarily
-the browser. Administrators sharing a BFF peer can share IP throttles, including the login/MFA
-10-per-minute route quotas. Per-account protections remain, but do not provide deployment-wide
-atomic limits: the current limiter/storage are process-local. The production single-instance
-acknowledgment is a configuration gate, not proof of actual replica count. Verify topology before
-release; multiple API instances are blocked until shared atomic limiting and a reviewed trusted
-proxy/source-identity design exist. Never trust or blindly forward browser X-Forwarded-For claims.
-Shared-peer denial of service must also be evaluated for the intended single-instance capacity.
+Apply network limits at the first trusted ingress. The API ignores forwarded identity headers
+and separates login, session and challenge operations behind a shared frontend. See the
+[ingress example and failure policy](docs/runbooks/rate-limits.md).
 
 Current OWASP MFA guidance identifies real-time phishing/reverse proxies as a remaining TOTP risk;
 TOTP is not phishing-resistant. Keep MFA mandatory and secrets out of logs. Phishing-resistant
@@ -818,7 +813,7 @@ failure and UNCERTAIN requires operator review. It never returns a token, digest
 provider identifier or internal failure. A failed/uncertain reservation is not overwritten by requeueing.
 
 `POST /api/v1/owner-invitations/preview` accepts only `{ "token": "<opaque token>" }`, is public and
-limited to 10 requests/minute per trusted request IP. It uses `Cache-Control: no-store`, sets no
+limited to 10 requests/minute per invitation digest. It uses `Cache-Control: no-store`, sets no
 session cookies and returns only `{ "valid": true, "organizationName": "Soho Gym" }`. Database time,
 SENT status, expiry, null revocation/acceptance timestamps and an eligible organization are checked.
 Invalid digests, expired/revoked/accepted invitations and suspended/archived organizations share the
