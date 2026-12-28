@@ -2,6 +2,7 @@ import { jest } from '@jest/globals';
 import { Controller, Get, UseGuards } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
+import { getStorageToken, ThrottlerStorageService } from '@nestjs/throttler';
 import { PrismaService } from '@nexcoderw/gym-db';
 import request from 'supertest';
 
@@ -79,6 +80,8 @@ describe('platform authentication HTTP API (e2e)', () => {
 				PlatformSessionService,
 			],
 		})
+			.overrideProvider(getStorageToken())
+			.useClass(ThrottlerStorageService)
 			.overrideProvider(PrismaService)
 			.useValue({})
 			.overrideProvider(PlatformLoginService)
@@ -150,7 +153,19 @@ describe('platform authentication HTTP API (e2e)', () => {
 			email: 'admin@example.com',
 			password: 'fictional password',
 		});
-		expect(typeof loginCall[1]).toBe('string');
+		expect(loginCall).toHaveLength(1);
+	});
+
+	it('isolates logins behind one frontend and ignores claimed network addresses', async () => {
+		const attempt = (email: string, index: number) =>
+			request(requireApplication(application).getHttpServer())
+				.post('/api/v1/platform/auth/login')
+				.set('Origin', ADMIN_ORIGIN)
+				.set('X-Forwarded-For', `192.0.2.${index}`)
+				.send({ email, password: 'fictional password' });
+		for (let i = 1; i <= 10; i++) await attempt('limited@example.com', i).expect(200);
+		await attempt(' LIMITED@example.com ', 11).expect(429);
+		await attempt('other@example.com', 11).expect(200);
 	});
 
 	it('rejects login from an unapproved Origin', async () => {
