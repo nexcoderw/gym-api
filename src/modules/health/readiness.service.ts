@@ -40,13 +40,16 @@ export class ReadinessService {
 					SELECT 1 FROM pg_catalog.pg_constraint
 					WHERE conrelid = 'public.organization_members'::regclass
 						AND conname = 'organization_members_synthetic_protection_check' AND convalidated
+				) AND NOT EXISTS (
+					SELECT 1 FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) AS p(privilege)
+					WHERE NOT has_table_privilege(current_user, 'public.rate_limit_windows', p.privilege)
 				) AS compatible
 				WHERE NOT EXISTS (
 					SELECT m.gender, m.joined_on, m.reminder_sms_suppression_reason,
-						p.idempotency_key, p.amount_rwf, s.cancelled_at, o.id, a.id
+						p.idempotency_key, p.amount_rwf, s.cancelled_at, o.id, a.id, w.bucket, w.hits, w.expires_at
 					FROM public.organization_members m, public.organization_payments p,
 						public.organization_member_subscriptions s, public.owner_sessions o,
-						public.platform_admin_sessions a
+						public.platform_admin_sessions a, public.rate_limit_windows w
 					WHERE false
 				)
 			`;
