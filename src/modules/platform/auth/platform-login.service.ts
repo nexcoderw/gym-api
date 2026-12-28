@@ -38,10 +38,9 @@ export class PlatformLoginService {
 
 	async login(
 		input: PlatformLoginDto,
-		ipAddress: string,
 		now = new Date(),
 	): Promise<PlatformMfaChallengeResponseDto> {
-		this.attempts.assertAllowed(ipAddress, input.email, now.getTime());
+		const clearAttempt = await this.attempts.reserve(input.email);
 		let identity: Awaited<ReturnType<typeof this.readIdentity>>;
 		try {
 			identity = await this.readIdentity(input.email);
@@ -57,7 +56,6 @@ export class PlatformLoginService {
 			identity.emailVerifiedAt === null ||
 			identity.platformStaff?.status !== PlatformStaffStatus.ACTIVE
 		) {
-			this.attempts.recordFailure(ipAddress, input.email, now.getTime());
 			this.logger.warn('platform_login_rejected');
 			throw new UnauthorizedException(PLATFORM_AUTH_ERROR.invalidCredentials);
 		}
@@ -103,7 +101,7 @@ export class PlatformLoginService {
 		} catch (error: unknown) {
 			throw this.persistenceFailure(error);
 		}
-		this.attempts.clearAccount(input.email);
+		await clearAttempt();
 		this.logger.log(`platform_mfa_challenge_created staffId=${platformStaff.id}`);
 
 		return {
