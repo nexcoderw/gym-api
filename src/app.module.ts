@@ -6,9 +6,12 @@ import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { ApiExceptionFilter } from './common/filters/api-exception.filter.js';
 import { RequestLoggingInterceptor } from './common/interceptors/request-logging.interceptor.js';
 import { RequestIdMiddleware } from './common/middleware/request-id.middleware.js';
+import { operationTracker } from './common/rate-limit-tracker.js';
 import type { EnvironmentVariables } from './config/environment.types.js';
 import { validateEnvironment } from './config/environment.validation.js';
 import { DatabaseIntegrationModule } from './infrastructure/database/database-integration.module.js';
+import { RateLimitStorage } from './infrastructure/rate-limit/rate-limit-storage.service.js';
+import { RateLimitModule } from './infrastructure/rate-limit/rate-limit.module.js';
 import { HealthModule } from './modules/health/health.module.js';
 import { OwnerModule } from './modules/owner/owner.module.js';
 import { PlatformModule } from './modules/platform/platform.module.js';
@@ -24,8 +27,11 @@ import { PlatformModule } from './modules/platform/platform.module.js';
 		}),
 		DatabaseIntegrationModule,
 		ThrottlerModule.forRootAsync({
-			inject: [ConfigService],
-			useFactory: (config: ConfigService<EnvironmentVariables, true>) => ({
+			imports: [RateLimitModule],
+			inject: [ConfigService, RateLimitStorage],
+			useFactory: (config: ConfigService<EnvironmentVariables, true>, storage: RateLimitStorage) => ({
+				storage,
+				getTracker: operationTracker(config),
 				throttlers: [
 					{
 						ttl: config.get('RATE_LIMIT_TTL_MS', { infer: true }),
