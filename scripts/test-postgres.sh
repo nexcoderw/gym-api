@@ -44,6 +44,7 @@ GYM_EMPTY_SCHEMA=1 npm run test:integration -- --runTestsByPath \
 )
 unset owner
 "${sql[@]}" <<'SQL'
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.rate_limit_windows TO gym_test;
 GRANT SELECT ON public.owner_sessions, public.platform_admin_sessions TO gym_test;
 GRANT SELECT, INSERT ON public.organizations, public.users, public.organization_members,
 	public.organization_membership_plans, public.organization_member_subscriptions,
