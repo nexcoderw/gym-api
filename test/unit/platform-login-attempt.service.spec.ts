@@ -1,6 +1,11 @@
+import { jest } from '@jest/globals';
 import { ConfigService } from '@nestjs/config';
-import { HttpException } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { PrismaService } from '@nexcoderw/gym-db';
 
+import { RateLimitStorage } from '../../src/infrastructure/rate-limit/rate-limit-storage.service.js';
+import { OwnerLoginAttemptService } from '../../src/modules/owner/auth/owner-login-attempt.service.js';
+import { OwnerTokenService } from '../../src/modules/owner/auth/owner-token.service.js';
 import type { EnvironmentVariables } from '../../src/config/environment.types.js';
 import { validateEnvironment } from '../../src/config/environment.validation.js';
 import { PlatformLoginAttemptService } from '../../src/modules/platform/auth/platform-login-attempt.service.js';
@@ -15,34 +20,49 @@ describe('PlatformLoginAttemptService', () => {
 		}),
 	);
 
-	it('limits repeated attempts for both account and network source', () => {
-		const service = new PlatformLoginAttemptService(
-			configuration,
-			new PlatformTokenService(configuration),
-		);
-		const now = Date.parse('2030-01-01T00:00:00.000Z');
-		service.recordFailure('192.0.2.10', 'admin@example.com', now);
-		service.recordFailure('192.0.2.10', 'admin@example.com', now);
+	const query = jest.fn<() => Promise<unknown>>();
+	let storage: RateLimitStorage;
 
-		expect(() => {
-			service.assertAllowed('192.0.2.10', 'other@example.com', now);
-		}).toThrow(HttpException);
-		expect(() => {
-			service.assertAllowed('192.0.2.11', 'admin@example.com', now);
-		}).toThrow(HttpException);
+	beforeEach(async () => {
+		query.mockReset();
+		const module = await Test.createTestingModule({
+			providers: [RateLimitStorage, { provide: PrismaService, useValue: { $queryRaw: query } }],
+		}).compile();
+		storage = module.get(RateLimitStorage);
 	});
 
-	it('allows attempts again after the bounded window expires', () => {
-		const service = new PlatformLoginAttemptService(
+	afterEach(() => storage.onModuleDestroy());
+
+	it('normalizes and separates account keys without storing email addresses', async () => {
+		const reserve = jest.spyOn(storage, 'reserveLogin').mockResolvedValue(() => Promise.resolve());
+		const platform = new PlatformLoginAttemptService(
 			configuration,
 			new PlatformTokenService(configuration),
+			storage,
 		);
-		const now = Date.parse('2030-01-01T00:00:00.000Z');
-		service.recordFailure('192.0.2.10', 'admin@example.com', now);
-		service.recordFailure('192.0.2.10', 'admin@example.com', now);
+		const owner = new OwnerLoginAttemptService(
+			configuration,
+			new OwnerTokenService(configuration),
+			storage,
+		);
+		await platform.reserve(' ADMIN@example.com ');
+		await platform.reserve('admin@example.com');
+		await owner.reserve('admin@example.com');
+		const keys = reserve.mock.calls.map(([key]) => key);
+		expect(keys[0]).toMatch(/^[0-9a-f]{64}$/u);
+		expect(keys[0]).toBe(keys[1]);
+		expect(keys[0]).not.toBe(keys[2]);
+	});
 
-		expect(() => {
-			service.assertAllowed('192.0.2.10', 'admin@example.com', now + 60_001);
-		}).not.toThrow();
+	it('fails closed on outages or missing rows and resumes after recovery', async () => {
+		query
+			.mockRejectedValueOnce(new Error('private detail'))
+			.mockResolvedValueOnce([])
+			.mockResolvedValueOnce([{ hits: 3, remaining: 42, expiresAt: new Date() }]);
+		await expect(storage.increment('a', 60_000, 2)).rejects.toMatchObject({
+			status: 503, response: { code: 'RATE_LIMIT_UNAVAILABLE' },
+		});
+		await expect(storage.reserveLogin('a', 60_000, 2, 'LIMIT')).rejects.toMatchObject({ status: 503 });
+		await expect(storage.reserveLogin('a', 60_000, 2, 'LIMIT')).rejects.toMatchObject({ status: 429 });
 	});
 });
