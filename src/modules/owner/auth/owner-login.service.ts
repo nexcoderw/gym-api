@@ -36,11 +36,10 @@ export class OwnerLoginService {
 
 	async login(
 		input: OwnerLoginDto,
-		ipAddress: string,
 		now = new Date(),
 		organizationSlug?: string,
 	): Promise<OwnerLoginSuccess> {
-		this.attempts.assertAllowed(ipAddress, input.email, now.getTime());
+		const clearAttempt = await this.attempts.reserve(input.email);
 		let identity: Awaited<ReturnType<typeof this.readIdentity>>;
 		try {
 			identity = await this.readIdentity(input.email, organizationSlug);
@@ -60,14 +59,13 @@ export class OwnerLoginService {
 			identity.platformStaff !== null ||
 			!hasOwnerMembership
 		) {
-			this.attempts.recordFailure(ipAddress, input.email, now.getTime());
 			this.logger.warn('owner_login_rejected');
 			throw new UnauthorizedException(OWNER_AUTH_ERROR.invalidCredentials);
 		}
 
 		try {
 			const session = await this.sessions.create(identity.id, OwnerSessionAssurance.AAL1, now);
-			this.attempts.clearAccount(input.email);
+			await clearAttempt();
 			this.logger.log(`owner_session_created userId=${identity.id}`);
 			return {
 				status: 'authenticated',
