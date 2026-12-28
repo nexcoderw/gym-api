@@ -1,6 +1,7 @@
 import { jest } from '@jest/globals';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
+import { getStorageToken, ThrottlerStorageService } from '@nestjs/throttler';
 import { getOptionsToken } from '@nestjs/throttler';
 import {
 	OrganizationOwnerInvitationStatus,
@@ -43,6 +44,8 @@ describe('owner onboarding HTTP security (real guards, fake persistence)', () =>
 
 	beforeAll(async () => {
 		const module = await Test.createTestingModule({ imports: [AppModule] })
+			.overrideProvider(getStorageToken())
+			.useClass(ThrottlerStorageService)
 			.overrideProvider(PrismaService)
 			.useValue(database.prisma)
 			.overrideProvider(getOptionsToken())
