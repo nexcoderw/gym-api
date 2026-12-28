@@ -18,9 +18,8 @@ describe('PlatformLoginService', () => {
 		.fn<(operations: readonly Promise<unknown>[], options?: unknown) => Promise<unknown>>()
 		.mockImplementation(async (operations) => await Promise.all(operations));
 	const verifyPassword = jest.fn<() => Promise<boolean>>();
-	const assertAllowed = jest.fn<() => void>();
-	const recordFailure = jest.fn<() => void>();
-	const clearAccount = jest.fn<() => void>();
+	const clearAccount = jest.fn<() => Promise<void>>().mockResolvedValue(undefined);
+	const reserve = jest.fn<PlatformLoginAttemptService['reserve']>().mockResolvedValue(clearAccount);
 	let service: PlatformLoginService;
 
 	beforeAll(async () => {
@@ -58,7 +57,7 @@ describe('PlatformLoginService', () => {
 				},
 				{
 					provide: PlatformLoginAttemptService,
-					useValue: { assertAllowed, recordFailure, clearAccount },
+					useValue: { reserve },
 				},
 			],
 		}).compile();
@@ -92,12 +91,11 @@ describe('PlatformLoginService', () => {
 		await expect(
 			service.login(
 				{ email: 'admin@example.com', password: 'fictional password' },
-				'192.0.2.10',
 				new Date('2030-01-01T00:00:00.000Z'),
 			),
 		).resolves.toMatchObject({ challengeToken: 'challenge-token', methods: ['totp'] });
 		expect(challengeCreate).toHaveBeenCalledTimes(1);
-		expect(clearAccount).toHaveBeenCalledWith('admin@example.com');
+		expect(clearAccount).toHaveBeenCalledTimes(1);
 		expect(runTransaction).toHaveBeenCalledWith(expect.any(Array), {
 			isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
 		});
@@ -107,7 +105,7 @@ describe('PlatformLoginService', () => {
 		userFindUnique.mockRejectedValueOnce(new Error('redacted adapter failure'));
 
 		await expect(
-			service.login({ email: 'admin@example.com', password: 'fictional password' }, '192.0.2.10'),
+			service.login({ email: 'admin@example.com', password: 'fictional password' }),
 		).rejects.toMatchObject({
 			status: 503,
 			response: { code: 'PLATFORM_LOGIN_UNAVAILABLE' },
@@ -137,7 +135,7 @@ describe('PlatformLoginService', () => {
 			runTransaction.mockRejectedValueOnce({ code });
 
 			await expect(
-				service.login({ email: 'admin@example.com', password: 'fictional password' }, '192.0.2.10'),
+				service.login({ email: 'admin@example.com', password: 'fictional password' }),
 			).rejects.toMatchObject({
 				status: 503,
 				response: {
@@ -153,7 +151,7 @@ describe('PlatformLoginService', () => {
 		userFindUnique.mockRejectedValueOnce({ code: 'P1001' });
 
 		await expect(
-			service.login({ email: 'admin@example.com', password: 'fictional password' }, '192.0.2.10'),
+			service.login({ email: 'admin@example.com', password: 'fictional password' }),
 		).rejects.toMatchObject({
 			status: 503,
 			response: { code: 'PLATFORM_LOGIN_UNAVAILABLE' },
@@ -167,10 +165,11 @@ describe('PlatformLoginService', () => {
 		verifyPassword.mockResolvedValue(false);
 
 		await expect(
-			service.login({ email: 'missing@example.com', password: 'fictional password' }, '192.0.2.10'),
+			service.login({ email: 'missing@example.com', password: 'fictional password' }),
 		).rejects.toMatchObject({ status: 401 });
 		expect(verifyPassword).toHaveBeenCalledWith('dummy-hash', 'fictional password');
-		expect(recordFailure).toHaveBeenCalledTimes(1);
+		expect(reserve).toHaveBeenCalledWith('missing@example.com');
+		expect(clearAccount).not.toHaveBeenCalled();
 		expect(challengeCreate).not.toHaveBeenCalled();
 	});
 
@@ -190,7 +189,7 @@ describe('PlatformLoginService', () => {
 		verifyPassword.mockResolvedValue(true);
 
 		await expect(
-			service.login({ email: 'admin@example.com', password: 'fictional password' }, '192.0.2.10'),
+			service.login({ email: 'admin@example.com', password: 'fictional password' }),
 		).rejects.toMatchObject({ status: 412 });
 		expect(challengeCreate).not.toHaveBeenCalled();
 	});
