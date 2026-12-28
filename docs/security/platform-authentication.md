@@ -30,9 +30,8 @@ Login returns a random CSRF value and sets the same value in an API-host-only re
 frontend sends the response value in `X-Platform-CSRF-Token` for MFA. Successful MFA rotates that value
 for later logout. CORS is browser policy and never establishes authentication or authorization.
 
-Authentication throttling keys the network source from the server socket and ignores forwarded IP
-headers. A future trusted-proxy deployment needs an explicit reviewed proxy-hop configuration; until
-then a reverse proxy may make the limiter deliberately more restrictive, never easier to bypass.
+Authentication uses shared PostgreSQL account and route quotas. The API ignores forwarded
+network headers. Follow the [ingress and storage runbook](../runbooks/rate-limits.md).
 
 A future Next.js Backend-for-Frontend would terminate the browser session on the admin origin and use
 a separate server-to-server credential to call the API. That architecture must not forward this API
@@ -59,8 +58,8 @@ Git, logs, or examples.
 3. Install the exact approved database version and regenerate `package-lock.json` through npm.
 4. Supply production database, pepper, dummy Argon2id hash, TOTP keyring, exact admin Origin, and secure
    cookie settings through managed configuration.
-5. Keep one API replica. The current account limiter is in process; multiple replicas are blocked from
-   production readiness until a distributed limiter is implemented.
+5. Verify shared counter permissions and trusted edge quotas before setting
+   RATE_LIMIT_INGRESS_CONFIGURED=true. Repeat the two-instance checks before scaling.
 6. Provision and enroll the first administrator through the reviewed two-stage CLI. There is no
    sign-up, bootstrap, password-reset, invitation, or MFA-enrollment endpoint.
 
