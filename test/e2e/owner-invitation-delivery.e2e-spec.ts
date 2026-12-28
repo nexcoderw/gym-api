@@ -1,6 +1,7 @@
 import { ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
+import { getStorageToken, ThrottlerStorageService } from '@nestjs/throttler';
 import { getOptionsToken } from '@nestjs/throttler';
 import {
 	OrganizationOwnerInvitationStatus as InvitationStatus,
@@ -46,6 +47,8 @@ describe('owner invitation delivery HTTP (real guards, DTOs, services; fake adap
 	async function initialize(input = invitationDeliveryInput()): Promise<void> {
 		const config = invitationDeliveryConfig(input);
 		const module = await Test.createTestingModule({ imports: [AppModule] })
+			.overrideProvider(getStorageToken())
+			.useClass(ThrottlerStorageService)
 			.overrideProvider(PrismaService)
 			.useValue(database.prisma)
 			.overrideProvider(ConfigService)
