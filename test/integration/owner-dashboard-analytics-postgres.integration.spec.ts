@@ -1,5 +1,8 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { jest } from '@jest/globals';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
 
 import {
 	MemberPeriodUnit,
@@ -12,6 +15,11 @@ import {
 	type Prisma,
 } from '@nexcoderw/gym-db';
 
+import { configureApplication } from '../../src/app-bootstrap.js';
+import { AppModule } from '../../src/app.module.js';
+import { validateEnvironment } from '../../src/config/environment.validation.js';
+import { RateLimitStorage } from '../../src/infrastructure/rate-limit/rate-limit-storage.service.js';
+import { PlatformPasswordService } from '../../src/modules/platform/auth/platform-password.service.js';
 import { HealthService } from '../../src/modules/health/health.service.js';
 import { ReadinessService } from '../../src/modules/health/readiness.service.js';
 import { OwnerDashboardAnalyticsService } from '../../src/modules/owner/dashboard/owner-dashboard-analytics.service.js';
@@ -125,13 +133,99 @@ postgresDescribe('owner dashboard aggregates in disposable PostgreSQL', () => {
 		await disconnect?.();
 	});
 
+	const apps = new Set<NestExpressApplication>();
+	const start = async () => {
+		if (!verified) throw new Error('Unverified test database.');
+		const module = await Test.createTestingModule({ imports: [AppModule] })
+			.overrideProvider(PrismaService)
+			.useValue({
+				$queryRaw: prisma.$queryRaw.bind(prisma),
+				$executeRaw: prisma.$executeRaw.bind(prisma),
+				user: { findUnique: async () => null },
+			})
+			.overrideProvider(PlatformPasswordService)
+			.useValue({ dummyHash: 'fixture', verify: async () => false })
+			.compile();
+		const app = module.createNestApplication<NestExpressApplication>();
+		apps.add(app);
+		configureApplication(app, validateEnvironment({ NODE_ENV: 'test' }));
+		await app.init();
+		return app;
+	};
+	const login = (app: NestExpressApplication, email: string, ip: number) =>
+		request(app.getHttpServer())
+			.post('/api/v1/platform/auth/login')
+			.set('Origin', 'http://localhost:4000')
+			.set('X-Forwarded-For', `192.0.2.${ip}`)
+			.send({ email, password: 'fictional password' });
+
 	if (process.env.GYM_EMPTY_SCHEMA === '1') {
+		it('fails closed before authentication when the counter table is unavailable', async () => {
+			const app = await start();
+			try {
+				const response = await login(app, 'missing@example.com', 1)
+					.expect('Cache-Control', 'no-store')
+					.expect(503);
+				expect(response.body).toMatchObject({ error: { code: 'RATE_LIMIT_UNAVAILABLE' } });
+				expect(response.text).not.toContain('rate_limit_windows');
+				await request(app.getHttpServer()).get('/api/v1/health/live').expect(200);
+			} finally {
+				await app.close();
+				apps.delete(app);
+			}
+		});
+
 		it('rejects the empty schema while liveness remains available', async () => {
 			await expect(new ReadinessService(prisma).check()).rejects.toMatchObject({ status: 503 });
 			expect(new HealthService().getLiveness().status).toBe('ok');
 		});
 		return;
 	}
+
+	it('shares login and route limits across two applications and a restart', async () => {
+		if (!verified) throw new Error('Unverified test database.');
+		try {
+			const first = await start();
+			const second = await start();
+			const email = `${randomUUID()}@example.com`;
+			for (let i = 1; i <= 5; i++) await login(i % 2 ? first : second, email, i).expect(401);
+			await login(second, email.toUpperCase(), 6).expect(429);
+			await first.close();
+			apps.delete(first);
+			const restarted = await start();
+			for (let i = 7; i <= 10; i++) await login(restarted, email, i).expect(429);
+			await login(second, email, 11).expect('Retry-After', /^\d+$/u).expect(429);
+			await login(restarted, 'other@example.com', 11).expect(401);
+		} finally {
+			for (const app of apps) await app.close();
+		}
+	});
+
+	it('serializes concurrent reservations and preserves newer attempts on reset', async () => {
+		if (!verified) throw new Error('Unverified test database.');
+		const a = new RateLimitStorage(prisma);
+		const b = new RateLimitStorage(prisma);
+		const key = randomBytes(32).toString('hex');
+		try {
+			const results = await Promise.all(
+				Array.from({ length: 20 }, (_, i) => (i % 2 ? a : b).increment(key, 60_000, 5)),
+			);
+			expect(results.filter((row) => !row.isBlocked)).toHaveLength(5);
+			await prisma.$executeRaw`UPDATE rate_limit_windows SET expires_at = now() WHERE bucket = ${key}`;
+			const clear = await a.reserveLogin(key, 60_000, 3, 'LIMIT');
+			const latest = await b.reserveLogin(key, 60_000, 3, 'LIMIT');
+			await clear();
+			await latest();
+			expect((await a.increment(key, 60_000, 3)).totalHits).toBe(1);
+			const stale = await a.reserveLogin(key, 60_000, 3, 'LIMIT');
+			await b.increment(key, 60_000, 3);
+			await stale();
+			expect((await b.increment(key, 60_000, 3)).isBlocked).toBe(true);
+		} finally {
+			a.onModuleDestroy();
+			b.onModuleDestroy();
+		}
+	});
 
 	it('accepts the migrated schema through the restricted role', async () => {
 		await expect(new ReadinessService(prisma).check()).resolves.toEqual({ status: 'ready' });
