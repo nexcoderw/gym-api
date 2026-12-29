@@ -18,17 +18,6 @@ export class OwnerEnrollmentChallengeResponseDto {
 	organizationStatus!: OrganizationStatus;
 }
 
-export class OwnerEnrollmentAuthenticatedResponseDto {
-	@ApiProperty({ enum: ['verified'], example: 'verified' })
-	status!: 'verified';
-
-	@ApiProperty({ format: 'date-time' })
-	expiresAt!: string;
-
-	@ApiProperty()
-	csrfToken!: string;
-}
-
 export class OwnerInvitationAcceptedResponseDto {
 	@ApiProperty({ enum: ['accepted'], example: 'accepted' })
 	status!: 'accepted';
