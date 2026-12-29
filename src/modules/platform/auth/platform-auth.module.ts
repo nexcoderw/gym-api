@@ -37,6 +37,7 @@ import { PlatformTotpService } from './platform-totp.service.js';
 	],
 	// Nest instantiates controller guards in the consuming feature's module context.
 	exports: [
+		PlatformTotpService,
 		PlatformCookieService,
 		PlatformPermissionGuard,
 		PlatformSessionGuard,
