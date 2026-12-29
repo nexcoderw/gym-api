@@ -34,6 +34,7 @@ import { isUUID } from 'class-validator';
 import { ApiErrorResponseDto } from '../../../common/dto/api-error-response.dto.js';
 import { OwnerOriginCsrfGuard } from '../auth/owner-origin-csrf.guard.js';
 import type { OwnerRequest } from '../auth/owner-request.js';
+import { RecentOwnerMfaGuard } from '../auth/recent-owner-mfa.guard.js';
 import { OwnerSessionGuard } from '../auth/owner-session.guard.js';
 import { RequireOwnerCsrf } from '../auth/owner-csrf.decorator.js';
 import { OwnerEntitlementGuard } from '../entitlements/owner-entitlement.guard.js';
@@ -153,6 +154,7 @@ export class OwnerPaymentsController {
 	}
 
 	@Post(':paymentId/voids')
+	@UseGuards(RecentOwnerMfaGuard)
 	@RequireOwnerEntitlements(...OWNER_OPERATION_ENTITLEMENTS.paymentsVoid)
 	@HttpCode(200)
 	@Header('Cache-Control', 'no-store')
@@ -162,7 +164,7 @@ export class OwnerPaymentsController {
 	@ApiOperation({
 		summary: 'Void an incorrect payment',
 		description:
-			'Requires organization.payments.void. Preserves the original payment and appends audit evidence.',
+			'Requires MFA within five minutes and organization.payments.void. Preserves the original payment and appends audit evidence.',
 	})
 	@ApiOkResponse({ type: PaymentResponseDto })
 	void(
@@ -180,6 +182,7 @@ export class OwnerPaymentsController {
 	}
 
 	@Post(':paymentId/refunds')
+	@UseGuards(RecentOwnerMfaGuard)
 	@RequireOwnerEntitlements(...OWNER_OPERATION_ENTITLEMENTS.paymentsRefund)
 	@HttpCode(200)
 	@Header('Cache-Control', 'no-store')
@@ -189,7 +192,7 @@ export class OwnerPaymentsController {
 	@ApiOperation({
 		summary: 'Record a cash refund',
 		description:
-			'Requires organization.payments.refund. Records a partial or full cash refund without deleting payment evidence.',
+			'Requires MFA within five minutes and organization.payments.refund. Records a partial or full cash refund without deleting payment evidence.',
 	})
 	@ApiOkResponse({ type: PaymentResponseDto })
 	refund(
