@@ -36,10 +36,7 @@ export class PlatformLoginService {
 		this.emailOtpEnabled = config.get('PLATFORM_AUTH_EMAIL_OTP_ENABLED', { infer: true });
 	}
 
-	async login(
-		input: PlatformLoginDto,
-		now = new Date(),
-	): Promise<PlatformMfaChallengeResponseDto> {
+	async login(input: PlatformLoginDto, now = new Date()): Promise<PlatformMfaChallengeResponseDto> {
 		const clearAttempt = await this.attempts.reserve(input.email);
 		let identity: Awaited<ReturnType<typeof this.readIdentity>>;
 		try {
