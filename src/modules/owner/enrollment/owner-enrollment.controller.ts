@@ -6,7 +6,6 @@ import {
 	HttpStatus,
 	Post,
 	Req,
-	Res,
 	UnauthorizedException,
 	UseGuards,
 } from '@nestjs/common';
@@ -24,15 +23,15 @@ import {
 	ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
-import type { Response } from 'express';
 
 import { ApiErrorResponseDto } from '../../../common/dto/api-error-response.dto.js';
+import { OwnerChallengeDto } from '../auth/dto/owner-mfa.dto.js';
 import { OWNER_AUTH_ERROR } from '../auth/owner-auth.constants.js';
-import { OwnerCookieService } from '../auth/owner-cookie.service.js';
+
 import { RequireOwnerCsrf } from '../auth/owner-csrf.decorator.js';
 import { OwnerOriginCsrfGuard } from '../auth/owner-origin-csrf.guard.js';
 import type { OwnerRequest } from '../auth/owner-request.js';
-import { OwnerTokenService } from '../auth/owner-token.service.js';
+
 import {
 	AcceptOwnerInvitationDto,
 	RegisterInvitedOwnerDto,
@@ -40,7 +39,6 @@ import {
 	VerifyExistingOwnerDto,
 } from './dto/owner-enrollment.dto.js';
 import {
-	OwnerEnrollmentAuthenticatedResponseDto,
 	OwnerEnrollmentChallengeResponseDto,
 	OwnerInvitationAcceptedResponseDto,
 } from './dto/owner-enrollment-response.dto.js';
@@ -54,8 +52,6 @@ export class OwnerEnrollmentController {
 	constructor(
 		private readonly enrollment: OwnerEnrollmentService,
 		private readonly acceptance: OwnerAcceptanceService,
-		private readonly cookies: OwnerCookieService,
-		private readonly tokens: OwnerTokenService,
 	) {}
 
 	@Post('owner-enrollment/challenges')
@@ -87,7 +83,7 @@ export class OwnerEnrollmentController {
 	@Throttle({ default: { limit: 10, ttl: 60_000 } })
 	@UseGuards(OwnerOriginCsrfGuard)
 	@ApiOperation({ summary: 'Authenticate the existing invitation recipient' })
-	@ApiOkResponse({ type: OwnerEnrollmentAuthenticatedResponseDto })
+	@ApiOkResponse({ type: OwnerChallengeDto })
 	@ApiUnauthorizedResponse({ type: ApiErrorResponseDto })
 	@ApiForbiddenResponse({ type: ApiErrorResponseDto })
 	@ApiTooManyRequestsResponse({ type: ApiErrorResponseDto })
@@ -95,12 +91,8 @@ export class OwnerEnrollmentController {
 	async verify(
 		@Body() input: VerifyExistingOwnerDto,
 		@Req() request: OwnerRequest,
-		@Res({ passthrough: true }) response: Response,
-	): Promise<OwnerEnrollmentAuthenticatedResponseDto> {
-		return this.setAuthenticated(
-			response,
-			await this.enrollment.verifyExisting(input, undefined, request.ownerOrganizationSlug),
-		);
+	): Promise<OwnerChallengeDto> {
+		return this.enrollment.verifyExisting(input, undefined, request.ownerOrganizationSlug);
 	}
 
 	@Post('owner-enrollment/registrations')
@@ -109,7 +101,7 @@ export class OwnerEnrollmentController {
 	@Throttle({ default: { limit: 5, ttl: 60_000 } })
 	@UseGuards(OwnerOriginCsrfGuard)
 	@ApiOperation({ summary: 'Create the invited owner identity after mailbox proof' })
-	@ApiCreatedResponse({ type: OwnerEnrollmentAuthenticatedResponseDto })
+	@ApiCreatedResponse({ type: OwnerChallengeDto })
 	@ApiBadRequestResponse({ type: ApiErrorResponseDto })
 	@ApiUnauthorizedResponse({ type: ApiErrorResponseDto })
 	@ApiForbiddenResponse({ type: ApiErrorResponseDto })
@@ -119,12 +111,8 @@ export class OwnerEnrollmentController {
 	async register(
 		@Body() input: RegisterInvitedOwnerDto,
 		@Req() request: OwnerRequest,
-		@Res({ passthrough: true }) response: Response,
-	): Promise<OwnerEnrollmentAuthenticatedResponseDto> {
-		return this.setAuthenticated(
-			response,
-			await this.enrollment.register(input, undefined, request.ownerOrganizationSlug),
-		);
+	): Promise<OwnerChallengeDto> {
+		return this.enrollment.register(input, undefined, request.ownerOrganizationSlug);
 	}
 
 	@Post('owner-enrollment/acceptances')
@@ -158,20 +146,5 @@ export class OwnerEnrollmentController {
 			undefined,
 			request.ownerOrganizationSlug,
 		);
-	}
-
-	private setAuthenticated(
-		response: Response,
-		result: {
-			readonly status: 'verified';
-			readonly expiresAt: string;
-			readonly expiresAtDate: Date;
-			readonly sessionToken: string;
-		},
-	): OwnerEnrollmentAuthenticatedResponseDto {
-		const csrfToken = this.tokens.create();
-		this.cookies.setSession(response, result.sessionToken, result.expiresAtDate);
-		this.cookies.setCsrf(response, csrfToken, result.expiresAtDate);
-		return { status: result.status, expiresAt: result.expiresAt, csrfToken };
 	}
 }
