@@ -223,7 +223,8 @@ describe('owner registration payment', () => {
 			occurredAt: AT.toISOString(),
 		};
 		const subscription = { id: SUBSCRIPTION_ID, price_rwf: 30_000n };
-		lock.mockReset()
+		lock
+			.mockReset()
 			.mockResolvedValueOnce([subscription])
 			.mockResolvedValueOnce([{ recordedAt: AT }]);
 		await service.create(CONTEXT, input, KEY);
