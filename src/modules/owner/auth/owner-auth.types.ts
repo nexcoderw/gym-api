@@ -11,6 +11,7 @@ export interface OwnerOrganizationAccess {
 
 export interface OwnerPrincipal {
 	readonly sessionId: string;
+	readonly mfaVerifiedAt?: Date;
 	readonly userId: string;
 	readonly displayName: string;
 	readonly email: string;
