@@ -161,7 +161,7 @@ describe('platform authentication HTTP API (e2e)', () => {
 			request(requireApplication(application).getHttpServer())
 				.post('/api/v1/platform/auth/login')
 				.set('Origin', ADMIN_ORIGIN)
-				.set('X-Forwarded-For', `192.0.2.${index}`)
+				.set('X-Forwarded-For', `192.0.2.${String(index)}`)
 				.send({ email, password: 'fictional password' });
 		for (let i = 1; i <= 10; i++) await attempt('limited@example.com', i).expect(200);
 		await attempt(' LIMITED@example.com ', 11).expect(429);
