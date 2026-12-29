@@ -5,7 +5,6 @@ import {
 	OrganizationOwnerEnrollmentStatus,
 	OrganizationOwnerInvitationStatus,
 	OrganizationStatus,
-	OwnerSessionAssurance,
 	Prisma,
 	PrismaService,
 	UserStatus,
@@ -14,17 +13,15 @@ import {
 import type { EnvironmentVariables } from '../../../config/environment.types.js';
 import { PlatformPasswordService } from '../../platform/auth/platform-password.service.js';
 import { acceptsBootstrapPassword } from '../../platform/auth/platform-password-policy.js';
-import { OwnerSessionService } from '../auth/owner-session.service.js';
+import { OwnerMfaService } from '../auth/owner-mfa.service.js';
+import type { OwnerChallengeDto } from '../auth/dto/owner-mfa.dto.js';
 import { OwnerTokenService } from '../auth/owner-token.service.js';
 import { OwnerInvitationTokenService } from '../../platform/owner-onboarding/owner-invitation-token.service.js';
 import type {
 	RegisterInvitedOwnerDto,
 	VerifyExistingOwnerDto,
 } from './dto/owner-enrollment.dto.js';
-import type {
-	OwnerEnrollmentAuthenticatedResponseDto,
-	OwnerEnrollmentChallengeResponseDto,
-} from './dto/owner-enrollment-response.dto.js';
+import type { OwnerEnrollmentChallengeResponseDto } from './dto/owner-enrollment-response.dto.js';
 import {
 	invalidOwnerEnrollment,
 	ownerEnrollmentConflict,
@@ -37,11 +34,6 @@ const TRANSACTION_OPTIONS = Object.freeze({
 	timeout: 15_000,
 });
 
-export interface VerifiedOwnerEnrollment extends OwnerEnrollmentAuthenticatedResponseDto {
-	readonly sessionToken: string;
-	readonly expiresAtDate: Date;
-}
-
 @Injectable()
 export class OwnerEnrollmentService {
 	private readonly logger = new Logger(OwnerEnrollmentService.name);
@@ -53,7 +45,7 @@ export class OwnerEnrollmentService {
 		private readonly invitationTokens: OwnerInvitationTokenService,
 		private readonly ownerTokens: OwnerTokenService,
 		private readonly passwords: PlatformPasswordService,
-		private readonly sessions: OwnerSessionService,
+		private readonly mfa: OwnerMfaService,
 	) {
 		this.challengeLifetimeMilliseconds =
 			config.get('OWNER_ENROLLMENT_CHALLENGE_TTL_SECONDS', { infer: true }) * 1000;
@@ -151,7 +143,7 @@ export class OwnerEnrollmentService {
 		input: VerifyExistingOwnerDto,
 		now = new Date(),
 		organizationSlug?: string,
-	): Promise<VerifiedOwnerEnrollment> {
+	): Promise<OwnerChallengeDto> {
 		const challenge = await this.readChallenge(input.challengeToken, now);
 		if (
 			(organizationSlug !== undefined &&
@@ -192,7 +184,7 @@ export class OwnerEnrollmentService {
 				});
 				if (updated.count !== 1) throw invalidOwnerEnrollment();
 			}
-			return await this.createAuthenticatedResult(challenge.user.id, now);
+			return await this.mfa.begin(challenge.user.id, now, organizationSlug, true);
 		} catch (error: unknown) {
 			throw ownerEnrollmentFailure(error);
 		}
@@ -202,7 +194,7 @@ export class OwnerEnrollmentService {
 		input: RegisterInvitedOwnerDto,
 		now = new Date(),
 		organizationSlug?: string,
-	): Promise<VerifiedOwnerEnrollment> {
+	): Promise<OwnerChallengeDto> {
 		const challenge = await this.readChallenge(input.challengeToken, now);
 		if (
 			(organizationSlug !== undefined &&
@@ -214,7 +206,7 @@ export class OwnerEnrollmentService {
 			throw invalidOwnerEnrollment();
 		}
 		const password = Buffer.from(input.password, 'utf8');
-		let phase: 'password_hash' | 'identity_transaction' | 'session_creation' = 'password_hash';
+		let phase: 'password_hash' | 'identity_transaction' | 'mfa_challenge' = 'password_hash';
 		try {
 			if (!acceptsBootstrapPassword(password, challenge.ownerInvitation.invitedEmail)) {
 				throw ownerEnrollmentConflict(
@@ -255,8 +247,8 @@ export class OwnerEnrollmentService {
 				if (verified.count !== 1) throw invalidOwnerEnrollment();
 				return user.id;
 			}, TRANSACTION_OPTIONS);
-			phase = 'session_creation';
-			return await this.createAuthenticatedResult(userId, now);
+			phase = 'mfa_challenge';
+			return await this.mfa.begin(userId, now, organizationSlug, true);
 		} catch (error: unknown) {
 			// Classify locally; never log exception messages, credentials or submitted identity fields.
 			const errorKind =
@@ -323,19 +315,5 @@ export class OwnerEnrollmentService {
 			},
 			data: { failedAttempts: { increment: 1 }, updatedAt: now },
 		});
-	}
-
-	private async createAuthenticatedResult(
-		userId: string,
-		now: Date,
-	): Promise<VerifiedOwnerEnrollment> {
-		const session = await this.sessions.create(userId, OwnerSessionAssurance.AAL1, now);
-		return {
-			status: 'verified',
-			expiresAt: session.expiresAt.toISOString(),
-			expiresAtDate: session.expiresAt,
-			sessionToken: session.token,
-			csrfToken: '',
-		};
 	}
 }
