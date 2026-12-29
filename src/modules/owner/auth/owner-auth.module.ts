@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 
 import { RateLimitModule } from '../../../infrastructure/rate-limit/rate-limit.module.js';
 import { PlatformAuthModule } from '../../platform/auth/platform-auth.module.js';
+import { OwnerMfaService } from './owner-mfa.service.js';
 import { OwnerAuthController } from './owner-auth.controller.js';
 import { OwnerCookieService } from './owner-cookie.service.js';
 import { OwnerLoginAttemptService } from './owner-login-attempt.service.js';
@@ -15,6 +16,7 @@ import { OwnerTokenService } from './owner-token.service.js';
 	imports: [PlatformAuthModule, RateLimitModule],
 	controllers: [OwnerAuthController],
 	providers: [
+		OwnerMfaService,
 		OwnerCookieService,
 		OwnerLoginAttemptService,
 		OwnerLoginService,
@@ -24,6 +26,7 @@ import { OwnerTokenService } from './owner-token.service.js';
 		OwnerTokenService,
 	],
 	exports: [
+		OwnerMfaService,
 		OwnerCookieService,
 		OwnerOriginCsrfGuard,
 		OwnerSessionGuard,
