@@ -170,7 +170,7 @@ Do not delete the old project until the new targets and human-operated checks ha
 | `PLATFORM_AUTH_COOKIE_SECURE`                       | false outside production          | Must be true in production                                              |
 | `PLATFORM_AUTH_TOKEN_PEPPER`                        | development-only test key         | Managed base64 32-byte secret in production                             |
 | `PLATFORM_TOTP_KEYRING`                             | development-only test keyring     | Managed `key-id=base64-key` rotation keyring                            |
-| `RATE_LIMIT_INGRESS_CONFIGURED`                     | false                             | Required true in production after verifying trusted network quotas       |
+| `RATE_LIMIT_INGRESS_CONFIGURED`                     | false                             | Required true in production after verifying trusted network quotas      |
 | `PLATFORM_TOTP_ACTIVE_KEY_ID`                       | `local-v1` outside production     | Keyring entry used only for new encrypted TOTP enrollments              |
 | `PLATFORM_OWNER_BOOTSTRAP_ENABLED`                  | false                             | Temporary explicit authorization for the operator-only CLI              |
 | `PLATFORM_OWNER_BOOTSTRAP_EXPECTED_DATABASE_HOST`   | none                              | Exact Neon hostname required while bootstrap is enabled                 |
@@ -1059,3 +1059,33 @@ review, runtime grants, database client generation/build and consumer package re
 this module against the old schema. Source, calendar tests, security e2e tests and storage tests have
 been authored; they have not been executed. Member data is personal data: production rollout also
 requires the organization's approved retention and correction/erasure process, including backups.
+
+## Owner MFA rollout
+
+Deploy the DB expansion and runtime grants first. Pin DB_REVISION in the API workflow to the
+reviewed DB commit including both the rate-limit and MFA migrations. Rebuild the DB client before
+the API. Drain old API replicas and coordinate the Manager release. Older password-only
+replicas must never serve requests after cutover. Existing AAL1 sessions require sign-in again.
+
+- Owner login, invitation registration and existing-user invitation verification return
+  `mfa_required` without cookies. The most recent five-minute challenge replaces earlier proofs
+  for that identity and is bound to the portal slug. The first enrollment for an existing owner
+  trusts their password. Coordinate that initial binding with verified owners before public
+  rollout. Investigate unexpected enrollment before granting further access.
+- POST `/api/v1/owner/auth/mfa/verify` takes `challengeToken` and `code` from the approved Origin.
+  A six-digit TOTP confirms the key. The API rechecks the identity, current password timestamp
+  and login membership. Invitation acceptance still requires its own verified invitation,
+  authenticated recipient and CSRF. Each challenge permits five attempts. The account cap is
+  ten verification requests per five minutes across challenges.
+- The owner-specific encryption context uses the existing managed TOTP keyring. Preserve old keys
+  until all owner and platform factors have migrated. The owner token pepper protects challenge
+  and recovery digests. Never log bodies, setup keys, codes or cookies. Successful verification
+  advances the accepted time step, consumes the challenge, revokes previous owner sessions and
+  creates a fresh AAL2 session in one serializable transaction.
+- Binding returns eight individual recovery codes once. After password proof, submitting a
+  recovery code consumes it and revokes sessions. Complete replacement within the original
+  deadline. The previous authenticator remains valid until replacement is confirmed. The new
+  binding invalidates the previous codes. No support bypass exists for loss of both factors.
+- Voids, refunds and full PDF exports require MFA less than five minutes old in addition to
+  normal permissions. A stale proof returns 403 with `OWNER_RECENT_MFA_REQUIRED`. Repeat
+  sign-in and explicitly retry. No financial action is replayed automatically.
