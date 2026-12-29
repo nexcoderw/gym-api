@@ -1,4 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import * as OTPAuth from 'otpauth';
+import { ConfigService } from '@nestjs/config';
 import { jest } from '@jest/globals';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
@@ -6,6 +8,8 @@ import request from 'supertest';
 
 import {
 	MemberPeriodUnit,
+	OrganizationMembershipStatus,
+	UserStatus,
 	OrganizationPaymentMethod,
 	OrganizationPaymentRefundStatus,
 	OrganizationPaymentStatus,
@@ -19,6 +23,11 @@ import { configureApplication } from '../../src/app-bootstrap.js';
 import { AppModule } from '../../src/app.module.js';
 import { validateEnvironment } from '../../src/config/environment.validation.js';
 import { RateLimitStorage } from '../../src/infrastructure/rate-limit/rate-limit-storage.service.js';
+import { OwnerMfaService } from '../../src/modules/owner/auth/owner-mfa.service.js';
+import { OwnerTokenService } from '../../src/modules/owner/auth/owner-token.service.js';
+import { OwnerSessionService } from '../../src/modules/owner/auth/owner-session.service.js';
+import { PlatformTotpService } from '../../src/modules/platform/auth/platform-totp.service.js';
+import type { EnvironmentVariables } from '../../src/config/environment.types.js';
 import { PlatformPasswordService } from '../../src/modules/platform/auth/platform-password.service.js';
 import { HealthService } from '../../src/modules/health/health.service.js';
 import { ReadinessService } from '../../src/modules/health/readiness.service.js';
@@ -141,10 +150,10 @@ postgresDescribe('owner dashboard aggregates in disposable PostgreSQL', () => {
 			.useValue({
 				$queryRaw: prisma.$queryRaw.bind(prisma),
 				$executeRaw: prisma.$executeRaw.bind(prisma),
-				user: { findUnique: async () => null },
+				user: { findUnique: () => Promise.resolve(null) },
 			})
 			.overrideProvider(PlatformPasswordService)
-			.useValue({ dummyHash: 'fixture', verify: async () => false })
+			.useValue({ dummyHash: 'fixture', verify: () => Promise.resolve(false) })
 			.compile();
 		const app = module.createNestApplication<NestExpressApplication>();
 		apps.add(app);
@@ -156,7 +165,7 @@ postgresDescribe('owner dashboard aggregates in disposable PostgreSQL', () => {
 		request(app.getHttpServer())
 			.post('/api/v1/platform/auth/login')
 			.set('Origin', 'http://localhost:4000')
-			.set('X-Forwarded-For', `192.0.2.${ip}`)
+			.set('X-Forwarded-For', `192.0.2.${String(ip)}`)
 			.send({ email, password: 'fictional password' });
 
 	if (process.env.GYM_EMPTY_SCHEMA === '1') {
@@ -224,6 +233,202 @@ postgresDescribe('owner dashboard aggregates in disposable PostgreSQL', () => {
 		} finally {
 			a.onModuleDestroy();
 			b.onModuleDestroy();
+		}
+	});
+
+	if (process.env.GYM_EPHEMERAL_LEDGER === '1') {
+		it('creates cookies only after a live owner login and rejects repeated proof', async () => {
+			if (!verified) throw new Error('Unverified test database.');
+			const module = await Test.createTestingModule({ imports: [AppModule] })
+				.overrideProvider(PrismaService)
+				.useValue({
+					$queryRaw: prisma.$queryRaw.bind(prisma),
+					$executeRaw: prisma.$executeRaw.bind(prisma),
+					$transaction: prisma.$transaction.bind(prisma),
+					user: prisma.user,
+					ownerMfaChallenge: prisma.ownerMfaChallenge,
+					ownerSession: prisma.ownerSession,
+				})
+				.compile();
+			const app = module.createNestApplication<NestExpressApplication>();
+			configureApplication(app, validateEnvironment({ NODE_ENV: 'test' }));
+			await app.init();
+			try {
+				const now = new Date();
+				const userId = randomUUID();
+				const email = userId + '@example.com';
+				const password = randomBytes(24).toString('hex');
+				const passwordHash = await module.get(PlatformPasswordService).hash(Buffer.from(password));
+				const organizationId = randomUUID();
+				const organizationRoleId = randomUUID();
+				const organizationMembershipId = randomUUID();
+				await prisma.user.create({
+					data: {
+						id: userId,
+						email,
+						displayName: 'Test Owner',
+						status: UserStatus.ACTIVE,
+						emailVerifiedAt: now,
+						passwordCredential: { create: { passwordHash, passwordChangedAt: now } },
+					},
+				});
+				await prisma.organization.create({
+					data: {
+						id: organizationId,
+						name: 'Test Gym',
+						slug: 'owner-' + organizationId,
+						status: OrganizationStatus.ACTIVE,
+						activatedAt: now,
+						createdAt: now,
+						updatedAt: now,
+					},
+				});
+				await prisma.organizationMembership.create({
+					data: {
+						id: organizationMembershipId,
+						userId,
+						organizationId,
+						status: OrganizationMembershipStatus.ACTIVE,
+						activatedAt: now,
+						createdAt: now,
+						updatedAt: now,
+					},
+				});
+				await prisma.organizationRole.create({
+					data: {
+						id: organizationRoleId,
+						organizationId,
+						key: 'owner',
+						name: 'Owner',
+						isSystem: true,
+					},
+				});
+				await prisma.organizationMembershipRole.create({
+					data: { organizationId, organizationRoleId, organizationMembershipId },
+				});
+				const client = request(app.getHttpServer());
+				const post = (path: string) =>
+					client.post('/api/v1/owner/auth/' + path).set('Origin', 'http://localhost:4001');
+				const challenge = await post('login')
+					.send({ email, password })
+					.expect(200)
+					.expect('Cache-Control', 'no-store');
+				expect(challenge.get('Set-Cookie')).toBeUndefined();
+				const body: unknown = challenge.body;
+				if (
+					!body ||
+					typeof body !== 'object' ||
+					!('setupKey' in body) ||
+					typeof body.setupKey !== 'string' ||
+					!('challengeToken' in body) ||
+					typeof body.challengeToken !== 'string'
+				)
+					throw new Error('Missing enrollment challenge');
+				const code = new OTPAuth.TOTP({
+					secret: OTPAuth.Secret.fromBase32(body.setupKey),
+				}).generate();
+				const proof = { challengeToken: body.challengeToken, code };
+				await post('mfa/verify').send({ challengeToken: body.challengeToken }).expect(400);
+				await post('mfa/verify').set('Origin', 'https://foreign.example').send(proof).expect(403);
+				const verifiedResponse = await post('mfa/verify').send(proof).expect(200);
+				const cookies = verifiedResponse.get('Set-Cookie') ?? [];
+				expect(cookies).toHaveLength(2);
+				const session = cookies.find((value) => value.startsWith('nexcode-owner-session='));
+				if (!session?.includes('HttpOnly')) throw new Error('Missing protected cookie');
+				await client
+					.get('/api/v1/owner/auth/session')
+					.set('Origin', 'http://localhost:4001')
+					.set('Cookie', session.split(';')[0] ?? '')
+					.expect(200);
+				await post('mfa/verify').send(proof).expect(401);
+			} finally {
+				await app.close();
+			}
+		});
+	}
+
+	it('binds owner MFA once, rotates sessions and requires a new factor after recovery', async () => {
+		if (!verified) throw new Error('Unverified test database.');
+		const environment = validateEnvironment({ NODE_ENV: 'test' });
+		const config = new ConfigService<EnvironmentVariables, true>(environment);
+		const tokens = new OwnerTokenService(config);
+		const sessions = new OwnerSessionService(config, prisma, tokens);
+		const storage = new RateLimitStorage(prisma);
+		const service = new OwnerMfaService(
+			prisma,
+			tokens,
+			new PlatformTotpService(config),
+			sessions,
+			storage,
+		);
+		const userId = randomUUID();
+		const now = new Date();
+		const otp = (secret: string) =>
+			new OTPAuth.TOTP({ secret: OTPAuth.Secret.fromBase32(secret) }).generate();
+		try {
+			await prisma.user.create({
+				data: {
+					id: userId,
+					email: userId + '@example.invalid',
+					displayName: 'Test Owner',
+					status: UserStatus.ACTIVE,
+					emailVerifiedAt: now,
+					passwordCredential: {
+						create: {
+							passwordHash: environment.PLATFORM_AUTH_DUMMY_PASSWORD_HASH,
+							passwordChangedAt: now,
+						},
+					},
+				},
+			});
+			const begin = () => service.begin(userId, new Date(), 'soho', true);
+			const previous = await begin();
+			const initial = await begin();
+			if (!initial.setupKey) throw new Error('Expected setup');
+			const code = otp(initial.setupKey);
+			const proof = { challengeToken: initial.challengeToken, code };
+			await expect(
+				service.verify({ ...proof, challengeToken: previous.challengeToken }, 'soho'),
+			).rejects.toMatchObject({ status: 401 });
+			await expect(service.verify(proof, 'other')).rejects.toMatchObject({ status: 401 });
+			expect(await prisma.ownerSession.count({ where: { userId } })).toBe(0);
+			const first = await service.verify(proof, 'soho');
+			if (first.status !== 'authenticated' || !first.recoveryCodes?.[0])
+				throw new Error('Missing recovery codes');
+			expect(first.recoveryCodes).toHaveLength(8);
+			await expect(sessions.authenticate(first.token)).resolves.toMatchObject({
+				assurance: 'AAL2',
+			});
+			await expect(service.verify(proof, 'soho')).rejects.toMatchObject({ status: 401 });
+			const next = await begin();
+			expect(next.setupKey).toBeUndefined();
+			await expect(
+				service.verify({ challengeToken: next.challengeToken, code }, 'soho'),
+			).rejects.toMatchObject({ status: 401 });
+			const recover = { challengeToken: next.challengeToken, code: first.recoveryCodes[0] };
+			const replacement = await service.verify(recover, 'soho');
+			if (replacement.status !== 'mfa_required' || !replacement.setupKey)
+				throw new Error('Missing replacement proof');
+			await expect(sessions.authenticate(first.token)).rejects.toMatchObject({ status: 401 });
+			await expect(service.verify(recover, 'soho')).rejects.toMatchObject({ status: 401 });
+			const second = await service.verify(
+				{ challengeToken: replacement.challengeToken, code: otp(replacement.setupKey) },
+				'soho',
+			);
+			if (second.status !== 'authenticated') throw new Error('Missing session');
+			expect(second.token === first.token).toBe(false);
+			await sessions.revoke(second.token);
+			await expect(sessions.authenticate(second.token)).rejects.toMatchObject({ status: 401 });
+			const another = await begin();
+			await expect(
+				service.verify({ ...recover, challengeToken: another.challengeToken }, 'soho'),
+			).rejects.toMatchObject({ status: 401 });
+			const expired = await service.begin(userId, new Date(now.getTime() - 360000), 'soho', true);
+			await expect(
+				service.verify({ ...proof, challengeToken: expired.challengeToken }, 'soho'),
+			).rejects.toMatchObject({ status: 401 });
+		} finally {
+			storage.onModuleDestroy();
 		}
 	});
 
