@@ -43,20 +43,24 @@ export class OwnerSessionService {
 		);
 	}
 
-	async create(
+	async rotateVerified(
+		transaction: Prisma.TransactionClient,
 		userId: string,
-		assurance: OwnerSessionAssurance,
-		now = new Date(),
+		now: Date,
 	): Promise<{ readonly token: string; readonly expiresAt: Date }> {
 		const token = this.tokens.create();
 		const expiresAt = new Date(now.getTime() + this.sessionLifetimeMilliseconds);
-		await this.prisma.ownerSession.create({
+		await transaction.ownerSession.updateMany({
+			where: { userId, revokedAt: null },
+			data: { revokedAt: now },
+		});
+		await transaction.ownerSession.create({
 			data: {
 				userId,
 				tokenDigest: this.tokens.sessionDigest(token),
-				assurance,
+				assurance: OwnerSessionAssurance.AAL2,
 				authenticatedAt: now,
-				mfaVerifiedAt: assurance === OwnerSessionAssurance.AAL2 ? now : null,
+				mfaVerifiedAt: now,
 				createdAt: now,
 				lastActivityAt: now,
 				idleExpiresAt: new Date(
@@ -129,6 +133,7 @@ export class OwnerSessionService {
 					select: {
 						id: true,
 						assurance: true,
+						mfaVerifiedAt: true,
 						authenticatedAt: true,
 						idleExpiresAt: true,
 						absoluteExpiresAt: true,
@@ -137,6 +142,8 @@ export class OwnerSessionService {
 							select: {
 								id: true,
 								displayName: true,
+								ownerMfaCredential: { select: { verifiedAt: true } },
+								platformStaff: { select: { id: true } },
 								email: true,
 								status: true,
 								emailVerifiedAt: true,
@@ -157,6 +164,12 @@ export class OwnerSessionService {
 				});
 				if (session === null) return null;
 				const invalid =
+					session.assurance !== OwnerSessionAssurance.AAL2 ||
+					session.mfaVerifiedAt === null ||
+					session.mfaVerifiedAt > now ||
+					session.user.platformStaff !== null ||
+					session.user.ownerMfaCredential === null ||
+					session.user.ownerMfaCredential.verifiedAt > session.mfaVerifiedAt ||
 					session.revokedAt !== null ||
 					session.idleExpiresAt <= now ||
 					session.absoluteExpiresAt <= now ||
@@ -199,6 +212,7 @@ export class OwnerSessionService {
 					displayName: session.user.displayName,
 					email: session.user.email,
 					assurance: session.assurance,
+					mfaVerifiedAt: session.mfaVerifiedAt ?? undefined,
 					expiresAt: session.absoluteExpiresAt,
 					organizations: session.user.organizationMemberships.map((membership) => ({
 						organizationId: membership.organization.id,
