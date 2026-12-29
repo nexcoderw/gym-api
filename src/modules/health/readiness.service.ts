@@ -14,7 +14,9 @@ export class ReadinessService {
 		});
 		let timer: NodeJS.Timeout | undefined;
 		const deadline = new Promise<false>((resolve) => {
-			timer = setTimeout(() => resolve(false), 1_500);
+			timer = setTimeout(() => {
+				resolve(false);
+			}, 1_500);
 		});
 		try {
 			if (await Promise.race([this.pending, deadline])) return { status: 'ready' };
@@ -43,6 +45,11 @@ export class ReadinessService {
 				) AND NOT EXISTS (
 					SELECT 1 FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) AS p(privilege)
 					WHERE NOT has_table_privilege(current_user, 'public.rate_limit_windows', p.privilege)
+				) AND NOT EXISTS (
+					SELECT 1 FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) AS p(privilege)
+					WHERE NOT has_table_privilege(current_user, 'public.owner_mfa_challenges', p.privilege)
+						OR (p.privilege <> 'DELETE' AND NOT has_table_privilege(
+							current_user, 'public.owner_mfa_credentials', p.privilege))
 				) AS compatible
 				WHERE NOT EXISTS (
 					SELECT m.gender, m.joined_on, m.reminder_sms_suppression_reason,
