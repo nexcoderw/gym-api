@@ -29,7 +29,10 @@ import { PlatformModule } from './modules/platform/platform.module.js';
 		ThrottlerModule.forRootAsync({
 			imports: [RateLimitModule],
 			inject: [ConfigService, RateLimitStorage],
-			useFactory: (config: ConfigService<EnvironmentVariables, true>, storage: RateLimitStorage) => ({
+			useFactory: (
+				config: ConfigService<EnvironmentVariables, true>,
+				storage: RateLimitStorage,
+			) => ({
 				storage,
 				getTracker: operationTracker(config),
 				throttlers: [
