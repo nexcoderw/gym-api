@@ -39,6 +39,7 @@ function subject(request: Request, controller: string, method: string, cookie: s
 		case 'OwnerEnrollmentController.verify':
 		case 'OwnerEnrollmentController.accept':
 		case 'PlatformAuthController.sendEmailOtp':
+		case 'OwnerAuthController.verifyMfa':
 		case 'PlatformAuthController.verifyMfa':
 			value = fields.challengeToken;
 			break;
