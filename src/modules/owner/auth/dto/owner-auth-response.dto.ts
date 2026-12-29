@@ -30,6 +30,12 @@ export class OwnerAuthenticatedResponseDto {
 
 	@ApiProperty({ example: 'opaque-csrf-token' })
 	csrfToken!: string;
+	@ApiProperty({
+		type: [String],
+		required: false,
+		description: 'Returned only when binding a new authenticator.',
+	})
+	recoveryCodes?: string[];
 }
 
 export class OwnerSessionResponseDto {
