@@ -31,7 +31,9 @@ describe('PlatformLoginAttemptService', () => {
 		storage = module.get(RateLimitStorage);
 	});
 
-	afterEach(() => storage.onModuleDestroy());
+	afterEach(() => {
+		storage.onModuleDestroy();
+	});
 
 	it('normalizes and separates account keys without storing email addresses', async () => {
 		const reserve = jest.spyOn(storage, 'reserveLogin').mockResolvedValue(() => Promise.resolve());
@@ -60,9 +62,14 @@ describe('PlatformLoginAttemptService', () => {
 			.mockResolvedValueOnce([])
 			.mockResolvedValueOnce([{ hits: 3, remaining: 42, expiresAt: new Date() }]);
 		await expect(storage.increment('a', 60_000, 2)).rejects.toMatchObject({
-			status: 503, response: { code: 'RATE_LIMIT_UNAVAILABLE' },
+			status: 503,
+			response: { code: 'RATE_LIMIT_UNAVAILABLE' },
 		});
-		await expect(storage.reserveLogin('a', 60_000, 2, 'LIMIT')).rejects.toMatchObject({ status: 503 });
-		await expect(storage.reserveLogin('a', 60_000, 2, 'LIMIT')).rejects.toMatchObject({ status: 429 });
+		await expect(storage.reserveLogin('a', 60_000, 2, 'LIMIT')).rejects.toMatchObject({
+			status: 503,
+		});
+		await expect(storage.reserveLogin('a', 60_000, 2, 'LIMIT')).rejects.toMatchObject({
+			status: 429,
+		});
 	});
 });
