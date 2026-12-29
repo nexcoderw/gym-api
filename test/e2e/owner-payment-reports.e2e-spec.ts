@@ -104,6 +104,22 @@ describe('owner payment report HTTP security', () => {
 		);
 	});
 
+	it('rejects a missing, stale or future MFA timestamp before export', async () => {
+		for (const mfaVerifiedAt of [
+			undefined,
+			new Date(Date.now() - 300_000),
+			new Date(Date.now() + 60_000),
+		]) {
+			authenticate.mockResolvedValue({ ...principal(), mfaVerifiedAt });
+			await request(app().getHttpServer())
+				.get(`${PDF_PATH}?fromDate=2026-01-01&toDate=2026-01-31`)
+				.set('Origin', ORIGIN)
+				.set('Cookie', `${OWNER_SESSION_COOKIE}=${TOKEN}`)
+				.expect(403);
+		}
+		expect(pdf).not.toHaveBeenCalled();
+	});
+
 	it('downloads a PDF without accepting pagination or tenant controls', async () => {
 		const response = await request(app().getHttpServer())
 			.get(`${PDF_PATH}?fromDate=2026-01-01&toDate=2026-01-31`)
@@ -216,7 +232,8 @@ describe('owner payment report HTTP security', () => {
 			userId: USER_ID,
 			displayName: 'Example Owner',
 			email: 'owner@example.com',
-			assurance: 'AAL1',
+			assurance: 'AAL2',
+			mfaVerifiedAt: new Date(),
 			expiresAt: new Date('2030-01-01T00:00:00.000Z'),
 			organizations: [
 				{
