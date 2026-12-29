@@ -33,6 +33,10 @@ export class OwnerTokenService {
 		);
 	}
 
+	mfaDigest(purpose: 'challenge' | 'recovery', value: string): string {
+		return this.digest(this.sessionPepper, 'gym-owner-mfa-v1-' + purpose, value);
+	}
+
 	sessionDigest(token: string): string {
 		return this.digest(this.sessionPepper, 'gym-owner-session-v1', token);
 	}
