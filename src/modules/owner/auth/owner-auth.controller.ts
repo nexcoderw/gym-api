@@ -13,6 +13,8 @@ import {
 } from '@nestjs/common';
 import {
 	ApiBadRequestResponse,
+	ApiExtraModels,
+	getSchemaPath,
 	ApiCookieAuth,
 	ApiForbiddenResponse,
 	ApiNoContentResponse,
@@ -31,6 +33,8 @@ import {
 	OwnerAuthenticatedResponseDto,
 	OwnerSessionResponseDto,
 } from './dto/owner-auth-response.dto.js';
+import { OwnerMfaService } from './owner-mfa.service.js';
+import { OwnerChallengeDto, OwnerMfaProofDto } from './dto/owner-mfa.dto.js';
 import { OwnerLoginDto } from './dto/owner-login.dto.js';
 import { OWNER_AUTH_ERROR } from './owner-auth.constants.js';
 import { OwnerCookieService } from './owner-cookie.service.js';
@@ -46,6 +50,7 @@ import { OwnerTokenService } from './owner-token.service.js';
 @Controller('owner/auth')
 export class OwnerAuthController {
 	constructor(
+		private readonly mfa: OwnerMfaService,
 		private readonly loginService: OwnerLoginService,
 		private readonly sessions: OwnerSessionService,
 		private readonly cookies: OwnerCookieService,
@@ -60,9 +65,9 @@ export class OwnerAuthController {
 	@ApiOperation({
 		summary: 'Sign in to the Organization Portal',
 		description:
-			'Authenticates an active verified non-platform identity with a live OWNER membership and issues a separate host-only owner session.',
+			'Authenticates an active verified non-platform identity with a live OWNER membership and starts a five-minute MFA challenge without issuing cookies.',
 	})
-	@ApiOkResponse({ type: OwnerAuthenticatedResponseDto })
+	@ApiOkResponse({ type: OwnerChallengeDto })
 	@ApiBadRequestResponse({ type: ApiErrorResponseDto })
 	@ApiUnauthorizedResponse({ type: ApiErrorResponseDto })
 	@ApiForbiddenResponse({ type: ApiErrorResponseDto })
@@ -71,15 +76,47 @@ export class OwnerAuthController {
 	async login(
 		@Body() input: OwnerLoginDto,
 		@Req() request: OwnerRequest,
-		@Res({ passthrough: true }) response: Response,
-	): Promise<OwnerAuthenticatedResponseDto> {
-		const result = await this.loginService.login(input, undefined, request.ownerOrganizationSlug);
-		const csrfToken = this.tokens.create();
-		this.cookies.setSession(response, result.sessionToken, result.expiresAtDate);
-		this.cookies.setCsrf(response, csrfToken, result.expiresAtDate);
-		return { status: 'authenticated', expiresAt: result.expiresAt, csrfToken };
+	): Promise<OwnerChallengeDto> {
+		return this.loginService.login(input, undefined, request.ownerOrganizationSlug);
 	}
 
+	@Post('mfa/verify')
+	@HttpCode(HttpStatus.OK)
+	@Header('Cache-Control', 'no-store')
+	@Throttle({ default: { limit: 5, ttl: 300_000 } })
+	@UseGuards(OwnerOriginCsrfGuard)
+	@ApiOperation({ summary: 'Confirm an authenticator or start recovery with a single-use code' })
+	@ApiExtraModels(OwnerAuthenticatedResponseDto, OwnerChallengeDto)
+	@ApiOkResponse({
+		schema: {
+			oneOf: [
+				{ $ref: getSchemaPath(OwnerAuthenticatedResponseDto) },
+				{ $ref: getSchemaPath(OwnerChallengeDto) },
+			],
+		},
+	})
+	@ApiBadRequestResponse({ type: ApiErrorResponseDto })
+	@ApiUnauthorizedResponse({ type: ApiErrorResponseDto })
+	@ApiForbiddenResponse({ type: ApiErrorResponseDto })
+	@ApiTooManyRequestsResponse({ type: ApiErrorResponseDto })
+	@ApiServiceUnavailableResponse({ type: ApiErrorResponseDto })
+	async verifyMfa(
+		@Body() input: OwnerMfaProofDto,
+		@Req() request: OwnerRequest,
+		@Res({ passthrough: true }) response: Response,
+	): Promise<OwnerAuthenticatedResponseDto | OwnerChallengeDto> {
+		const result = await this.mfa.verify(input, request.ownerOrganizationSlug);
+		if (result.status === 'mfa_required') return result;
+		const csrfToken = this.tokens.create();
+		this.cookies.setSession(response, result.token, result.expiresAt);
+		this.cookies.setCsrf(response, csrfToken, result.expiresAt);
+		return {
+			status: 'authenticated',
+			expiresAt: result.expiresAt.toISOString(),
+			csrfToken,
+			recoveryCodes: result.recoveryCodes,
+		};
+	}
 	@Get('session')
 	@Header('Cache-Control', 'no-store')
 	@UseGuards(OwnerOriginCsrfGuard, OwnerSessionGuard)
