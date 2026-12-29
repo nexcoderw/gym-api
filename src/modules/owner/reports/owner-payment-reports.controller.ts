@@ -16,6 +16,7 @@ import {
 import { ApiErrorResponseDto } from '../../../common/dto/api-error-response.dto.js';
 import { OwnerOriginCsrfGuard } from '../auth/owner-origin-csrf.guard.js';
 import type { OwnerRequest } from '../auth/owner-request.js';
+import { RecentOwnerMfaGuard } from '../auth/recent-owner-mfa.guard.js';
 import { OwnerSessionGuard } from '../auth/owner-session.guard.js';
 import { OwnerEntitlementGuard } from '../entitlements/owner-entitlement.guard.js';
 import { OWNER_OPERATION_ENTITLEMENTS } from '../entitlements/owner-operation-entitlements.js';
@@ -56,13 +57,14 @@ export class OwnerPaymentReportsController {
 	}
 
 	@Get('pdf')
+	@UseGuards(RecentOwnerMfaGuard)
 	@RequireOwnerEntitlements(...OWNER_OPERATION_ENTITLEMENTS.paymentReportsExport)
 	@Header('Cache-Control', 'no-store')
 	@ApiProduces('application/pdf')
 	@ApiOperation({
 		summary: 'Download the full gym payment report as PDF',
 		description:
-			'Requires organization.reports.read and organization.reports.export. Includes every payment in the selected inclusive Kigali date range, ' +
+			'Requires MFA within five minutes, organization.reports.read and organization.reports.export. Includes every payment in the selected inclusive Kigali date range, ' +
 			'with no client pagination. Exports above 10,000 payments require a shorter date range.',
 	})
 	@ApiOkResponse({ schema: { type: 'string', format: 'binary' } })
