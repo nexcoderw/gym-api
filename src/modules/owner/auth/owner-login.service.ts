@@ -4,24 +4,14 @@ import {
 	ServiceUnavailableException,
 	UnauthorizedException,
 } from '@nestjs/common';
-import {
-	OrganizationMembershipStatus,
-	OwnerSessionAssurance,
-	PrismaService,
-	UserStatus,
-} from '@nexcoderw/gym-db';
+import { OrganizationMembershipStatus, PrismaService, UserStatus } from '@nexcoderw/gym-db';
 
-import type { OwnerAuthenticatedResponseDto } from './dto/owner-auth-response.dto.js';
+import type { OwnerChallengeDto } from './dto/owner-mfa.dto.js';
 import type { OwnerLoginDto } from './dto/owner-login.dto.js';
 import { OWNER_AUTH_ERROR } from './owner-auth.constants.js';
 import { OwnerLoginAttemptService } from './owner-login-attempt.service.js';
-import { OwnerSessionService } from './owner-session.service.js';
+import { OwnerMfaService } from './owner-mfa.service.js';
 import { PlatformPasswordService } from '../../platform/auth/platform-password.service.js';
-
-export interface OwnerLoginSuccess extends OwnerAuthenticatedResponseDto {
-	readonly sessionToken: string;
-	readonly expiresAtDate: Date;
-}
 
 @Injectable()
 export class OwnerLoginService {
@@ -31,14 +21,14 @@ export class OwnerLoginService {
 		private readonly prisma: PrismaService,
 		private readonly passwords: PlatformPasswordService,
 		private readonly attempts: OwnerLoginAttemptService,
-		private readonly sessions: OwnerSessionService,
+		private readonly mfa: OwnerMfaService,
 	) {}
 
 	async login(
 		input: OwnerLoginDto,
 		now = new Date(),
 		organizationSlug?: string,
-	): Promise<OwnerLoginSuccess> {
+	): Promise<OwnerChallengeDto> {
 		const clearAttempt = await this.attempts.reserve(input.email);
 		let identity: Awaited<ReturnType<typeof this.readIdentity>>;
 		try {
@@ -64,16 +54,9 @@ export class OwnerLoginService {
 		}
 
 		try {
-			const session = await this.sessions.create(identity.id, OwnerSessionAssurance.AAL1, now);
+			const challenge = await this.mfa.begin(identity.id, now, organizationSlug, false);
 			await clearAttempt();
-			this.logger.log(`owner_session_created userId=${identity.id}`);
-			return {
-				status: 'authenticated',
-				expiresAt: session.expiresAt.toISOString(),
-				expiresAtDate: session.expiresAt,
-				sessionToken: session.token,
-				csrfToken: '',
-			};
+			return challenge;
 		} catch (error: unknown) {
 			throw this.persistenceFailure(error);
 		}
