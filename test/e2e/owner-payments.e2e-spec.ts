@@ -259,6 +259,21 @@ describe('owner payments HTTP security', () => {
 			.expect(400);
 	});
 
+	it('rejects stale MFA before voiding or refunding', async () => {
+		authenticate.mockResolvedValue({
+			...principal(),
+			mfaVerifiedAt: new Date(Date.now() - 300_000),
+		});
+		for (const action of ['voids', 'refunds']) {
+			await ownerRequest('post', `${ROOT}/${PAYMENT_ID}/${action}`)
+				.set('Idempotency-Key', KEY)
+				.send({ reason: 'Incorrect entry' })
+				.expect(403);
+		}
+		expect(voidPayment).not.toHaveBeenCalled();
+		expect(refund).not.toHaveBeenCalled();
+	});
+
 	it('routes details, voids and refunds without accepting a tenant id', async () => {
 		await ownerRequest('get', `${ROOT}/${PAYMENT_ID}`).expect(200);
 		expect(get).toHaveBeenCalledWith(
@@ -306,7 +321,8 @@ describe('owner payments HTTP security', () => {
 			userId: USER_ID,
 			displayName: 'Example Owner',
 			email: 'owner@example.com',
-			assurance: 'AAL1',
+			assurance: 'AAL2',
+			mfaVerifiedAt: new Date(),
 			expiresAt: new Date('2030-01-01T00:00:00.000Z'),
 			organizations: [
 				{
