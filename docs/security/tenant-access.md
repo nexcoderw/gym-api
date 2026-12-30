@@ -60,10 +60,20 @@ a bounce or complaint. See `scripts/test-postgres.sh` for the tested column list
 need the onboarding lock, delivery and audit operations only. Keep the invitation integrity gate enabled.
 If a check fails, pause that job and repair the login or grants. Never substitute the API role.
 
-## Enforcement still pending
+## Database enforcement
 
-Transaction settings alone cannot block an unscoped query. The schema has no branch resource.
-Tests cover branch UUID validation, transaction-local setup and reset, including rollback and reuse.
-Before enabling row policies, review actual grants, retain the authorized worker discovery path,
-and test missing and mismatched context alongside platform and onboarding flows. No live grants
-or row policies change in this phase.
+The DB migration `20261231204500_enforce_tenant_row_security` requires organization scope for members,
+member subscriptions, payments, allocations, refunds and payment audit events. The HTTP readiness
+probe checks that all six tables enforce row security for the connected role and have one expected
+policy with both expressions. Review the actual policy definitions and effective grants using the
+DB README. The probe checks structure only. The application remains responsible for choosing an
+authorized gym. Branch context cleanup is tested, but the schema has no branch entity.
+
+Platform directory lookups continue on the organization registry. They have no policy exception
+for member or ledger data. Membership plans, reminder outbox, entitlements and onboarding remain
+outside this migration. Worker discovery must avoid joining protected member rows until after
+selecting a gym. Delivery skips synthetic recipients at claim time when due. Reconciliation rotates
+synthetic rows out of the oldest batch without sending recipient data to the provider.
+
+Pause existing jobs before the migration. Resume only the matching worker release after checking
+readiness and restricted-role delivery with fictional fixtures. Never grant workers BYPASSRLS.
