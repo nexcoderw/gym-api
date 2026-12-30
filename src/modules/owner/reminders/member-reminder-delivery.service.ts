@@ -58,22 +58,7 @@ export class MemberReminderDeliveryService {
 				messageBody: null,
 			},
 		});
-		const syntheticQueued = await this.maintain({
-			where: {
-				kind: ReminderKind.MANUAL,
-				channel: ReminderChannel.EMAIL,
-				status: { in: [ReminderStatus.QUEUED, ReminderStatus.FAILED] },
-				member: { is: { isSynthetic: true } },
-			},
-			data: {
-				status: ReminderStatus.SKIPPED,
-				nextAttemptAt: null,
-				leaseExpiresAt: null,
-				lastErrorCode: 'SYNTHETIC_MEMBER_BLOCKED',
-				messageSubject: null,
-				messageBody: null,
-			},
-		});
+		// Discovery has no member scope. Eligibility is checked after the tenant claim.
 		const candidates = await this.prisma.organizationMemberReminderDelivery.findMany({
 			where: {
 				kind: ReminderKind.MANUAL,
@@ -81,7 +66,6 @@ export class MemberReminderDeliveryService {
 				status: { in: [ReminderStatus.QUEUED, ReminderStatus.FAILED] },
 				attemptCount: { lt: MAX_ATTEMPTS },
 				nextAttemptAt: { lte: now },
-				member: { is: { isSynthetic: false } },
 			},
 			select: { id: true, organizationId: true, status: true, attemptCount: true },
 			orderBy: [{ nextAttemptAt: 'asc' }, { id: 'asc' }],
@@ -89,7 +73,7 @@ export class MemberReminderDeliveryService {
 		});
 		let claimed = 0;
 		let accepted = 0;
-		let skipped = syntheticQueued.count;
+		let skipped = 0;
 		let uncertain = 0;
 		for (const candidate of candidates) {
 			const claimedAt = at ?? new Date();
@@ -189,7 +173,9 @@ export class MemberReminderDeliveryService {
 			) {
 				await this.finalize(row, lease, {
 					status: ReminderStatus.SKIPPED,
-					lastErrorCode: 'DELIVERY_INELIGIBLE',
+					lastErrorCode: row.member.isSynthetic
+						? 'SYNTHETIC_MEMBER_BLOCKED'
+						: 'DELIVERY_INELIGIBLE',
 					messageSubject: null,
 					messageBody: null,
 				});
