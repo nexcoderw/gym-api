@@ -19,6 +19,7 @@ const row = {
 	id: ID,
 	organizationId: ORGANIZATION_ID,
 	memberId: MEMBER_ID,
+	member: { isSynthetic: false },
 	recipientEmail: 'member@example.com',
 	providerMessageId: MESSAGE_ID,
 };
@@ -94,7 +95,6 @@ describe('member reminder reconciler', () => {
 			where: {
 				status: ReminderStatus.ACCEPTED,
 				providerMessageId: { not: null },
-				member: { is: { isSynthetic: false } },
 			},
 			take: 25,
 		});
@@ -143,6 +143,16 @@ describe('member reminder reconciler', () => {
 		expect(suppress).not.toHaveBeenCalled();
 	});
 
+	it('rotates synthetic candidates without contacting the provider', async () => {
+		findFirst.mockResolvedValueOnce({ ...row, member: { isSynthetic: true } });
+		await service.runOnce(NOW);
+		expect(findMany.mock.calls[0]?.[0]).not.toHaveProperty('where.member');
+		expect(get).not.toHaveBeenCalled();
+		expect(updateMany.mock.calls[0]?.[0]).toMatchObject({
+			where: { id: ID, organizationId: ORGANIZATION_ID, member: { is: { isSynthetic: true } } },
+			data: { updatedAt: NOW },
+		});
+	});
 	it('ignores a suspended or changed candidate before any provider request', async () => {
 		findFirst.mockResolvedValueOnce(null);
 		await service.runOnce(NOW);
