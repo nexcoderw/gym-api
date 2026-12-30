@@ -25,7 +25,9 @@ release checks. Readiness returns HTTP 200 with `{"status":"ready"}` or a saniti
 `SERVICE_NOT_READY`. Concurrent probes share one database query. Each caller waits up to 1.5 seconds.
 The runtime role must be able to read the session, member, subscription and payment columns in the
 probe. It checks the payment retry index and synthetic member constraint without reading tenant
-records or migration history. Update these checks when a release needs new schema features.
+records or migration history. It also requires forced row security on all six protected tables.
+Pause previous workers before applying `20261231204500_enforce_tenant_row_security`. Review
+[tenant access and rollout](docs/security/tenant-access.md) before resuming jobs.
 
 Deployment requires a local and public HTTP 200. A failed check triggers runtime rollback. When
 upgrading from a version without readiness, check the restored service through liveness manually.
