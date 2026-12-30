@@ -68,7 +68,7 @@ describe('member reminder delivery', () => {
 			return Promise.resolve({ count: where?.member === undefined ? 1 : 0 });
 		});
 		findMany
-			.mockResolvedValueOnce([{ id: ID, organizationId: ORGANIZATION_ID }])
+
 			.mockResolvedValueOnce([{ id: ID, organizationId: ORGANIZATION_ID }])
 			.mockResolvedValue([
 				{ id: ID, organizationId: ORGANIZATION_ID, status: ReminderStatus.QUEUED, attemptCount: 0 },
@@ -109,7 +109,7 @@ describe('member reminder delivery', () => {
 			skipped: 0,
 			uncertain: 0,
 		});
-		expect(scope).toHaveBeenCalledTimes(4);
+		expect(scope).toHaveBeenCalledTimes(3);
 		for (const call of scope.mock.calls) expect(call.slice(1)).toEqual([ORGANIZATION_ID, '']);
 		expect(send).toHaveBeenCalledWith({
 			recipient: 'member@example.com',
@@ -119,7 +119,7 @@ describe('member reminder delivery', () => {
 			body: row.messageBody,
 			idempotencyKey: 'a'.repeat(64),
 		});
-		expect(updateMany.mock.calls[3]?.[0]).toMatchObject({
+		expect(updateMany.mock.calls[2]?.[0]).toMatchObject({
 			where: { id: ID, organizationId: ORGANIZATION_ID, status: ReminderStatus.PROCESSING },
 			data: {
 				status: ReminderStatus.ACCEPTED,
@@ -147,25 +147,20 @@ describe('member reminder delivery', () => {
 	it('selects only manual reminders for delivery', async () => {
 		findMany.mockResolvedValueOnce([]);
 		await service.runOnce(NOW);
-		expect(findMany.mock.calls[2]?.[0]).toMatchObject({
+		expect(findMany.mock.calls[1]?.[0]).toMatchObject({
 			where: {
 				kind: ReminderKind.MANUAL,
-				member: { is: { isSynthetic: false } },
 			},
 		});
 		expect(send).not.toHaveBeenCalled();
 	});
 
 	it('marks already queued synthetic email reminders skipped without contacting the provider', async () => {
-		findMany.mockResolvedValueOnce([]);
-		updateMany.mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 1 });
+		findFirst.mockResolvedValueOnce({ ...row, member: { ...row.member, isSynthetic: true } });
 		expect(await service.runOnce(NOW)).toMatchObject({ skipped: 1, accepted: 0 });
-		expect(updateMany.mock.calls[1]?.[0]).toMatchObject({
-			where: {
-				kind: ReminderKind.MANUAL,
-				status: { in: [ReminderStatus.QUEUED, ReminderStatus.FAILED] },
-				member: { is: { isSynthetic: true } },
-			},
+		expect(findMany.mock.calls[1]?.[0]).not.toHaveProperty('where.member');
+		expect(updateMany.mock.calls[2]?.[0]).toMatchObject({
+			where: { organizationId: ORGANIZATION_ID, id: ID, status: ReminderStatus.PROCESSING },
 			data: { status: ReminderStatus.SKIPPED, lastErrorCode: 'SYNTHETIC_MEMBER_BLOCKED' },
 		});
 		expect(send).not.toHaveBeenCalled();
@@ -225,7 +220,7 @@ describe('member reminder delivery', () => {
 			uncertain: 0,
 		});
 		expect(send).not.toHaveBeenCalled();
-		expect(updateMany.mock.calls[3]?.[0]).toMatchObject({
+		expect(updateMany.mock.calls[2]?.[0]).toMatchObject({
 			data: { status: ReminderStatus.SKIPPED },
 		});
 	});
@@ -238,10 +233,10 @@ describe('member reminder delivery', () => {
 			skipped: 0,
 			uncertain: 1,
 		});
-		expect(updateMany.mock.calls[3]?.[0]).toMatchObject({
+		expect(updateMany.mock.calls[2]?.[0]).toMatchObject({
 			data: { status: ReminderStatus.UNCERTAIN },
 		});
-		expect(updateMany.mock.calls[3]?.[0]).not.toHaveProperty('data.nextAttemptAt');
+		expect(updateMany.mock.calls[2]?.[0]).not.toHaveProperty('data.nextAttemptAt');
 	});
 
 	it('retries only a definite rate limit with a bounded delay', async () => {
@@ -251,7 +246,7 @@ describe('member reminder delivery', () => {
 			retryable: true,
 		});
 		await service.runOnce(NOW);
-		expect(updateMany.mock.calls[3]?.[0]).toMatchObject({
+		expect(updateMany.mock.calls[2]?.[0]).toMatchObject({
 			data: {
 				status: ReminderStatus.FAILED,
 				lastErrorCode: 'PROVIDER_RATE_LIMITED',
@@ -263,7 +258,6 @@ describe('member reminder delivery', () => {
 	it('never retries an accepted submission after uncertain database finalization', async () => {
 		updateMany
 			.mockResolvedValueOnce({ count: 0 })
-			.mockResolvedValueOnce({ count: 1 })
 			.mockResolvedValueOnce({ count: 1 })
 			.mockResolvedValueOnce({ count: 0 });
 		await expect(service.runOnce(NOW)).rejects.toThrow('finalization is uncertain');
