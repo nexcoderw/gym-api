@@ -31,7 +31,26 @@ export class ReadinessService {
 			// Resolve required columns with the runtime role without fetching tenant records.
 			// The ledger also depends on a valid, unique retry index and member protections.
 			const rows = await this.prisma.$queryRaw<{ compatible: boolean }[]>`
-				SELECT EXISTS (
+				SELECT (
+					SELECT count(*) = 6 AND bool_and(
+						c.relrowsecurity AND c.relforcerowsecurity
+						AND pg_catalog.row_security_active(c.oid)
+						AND c.relowner <> current_user::regrole
+						AND (
+							SELECT count(*) = 1 AND bool_and(
+								p.polname = 'tenant_organization' AND p.polcmd = '*'
+								AND p.polqual IS NOT NULL AND p.polwithcheck IS NOT NULL
+							)
+							FROM pg_catalog.pg_policy p WHERE p.polrelid = c.oid
+						)
+					)
+					FROM pg_catalog.pg_class c
+					WHERE c.relnamespace = 'public'::regnamespace AND c.relname IN (
+						'organization_members', 'organization_member_subscriptions', 'organization_payments',
+						'organization_payment_allocations', 'organization_payment_refunds',
+						'organization_payment_audit_events'
+					)
+				) AND EXISTS (
 					SELECT 1 FROM pg_catalog.pg_index
 					WHERE indexrelid = 'public.organization_payments_org_idempotency_key'::regclass
 						AND indrelid = 'public.organization_payments'::regclass
