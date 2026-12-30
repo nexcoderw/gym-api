@@ -47,7 +47,6 @@ export class MemberReminderReconcilerService {
 			providerMessageId: { not: null },
 			acceptedAt: { gte: new Date(now.getTime() - PROVIDER_RETENTION_MS) },
 			updatedAt: { lte: new Date(now.getTime() - POLL_INTERVAL_MS) },
-			member: { is: { isSynthetic: false } },
 		};
 		const rows = await this.prisma.organizationMemberReminderDelivery.findMany({
 			where: eligible,
@@ -71,12 +70,28 @@ export class MemberReminderReconcilerService {
 						id: true,
 						organizationId: true,
 						memberId: true,
+						member: { select: { isSynthetic: true } },
 						recipientEmail: true,
 						providerMessageId: true,
 					},
 				}),
 			);
 			if (!row) continue;
+			if (row.member.isSynthetic) {
+				// Rotate ineligible synthetic rows out of the oldest batch without a provider lookup.
+				await this.tenants.run({ organizationId: candidate.organizationId }, (tx) =>
+					tx.organizationMemberReminderDelivery.updateMany({
+						where: {
+							...eligible,
+							id: candidate.id,
+							organizationId: candidate.organizationId,
+							member: { is: { isSynthetic: true } },
+						},
+						data: { updatedAt: now },
+					}),
+				);
+				continue;
+			}
 			if (row.providerMessageId === null || row.recipientEmail === null) continue;
 			result.checked += 1;
 			const state = await this.provider.get(row.providerMessageId, row.recipientEmail);
