@@ -25,6 +25,7 @@ import { MemberReminderDeliveryService } from '../../src/modules/owner/reminders
 import { MemberReminderReconcilerService } from '../../src/modules/owner/reminders/member-reminder-reconciler.service.js';
 import { ResendMemberReminderEmailService } from '../../src/infrastructure/email/resend-member-reminder-email.service.js';
 import { ResendMemberReminderStatusService } from '../../src/infrastructure/email/resend-member-reminder-status.service.js';
+import { PlatformOrganizationsService } from '../../src/modules/platform/organizations/platform-organizations.service.js';
 import { configureApplication } from '../../src/app-bootstrap.js';
 import { AppModule } from '../../src/app.module.js';
 import { validateEnvironment } from '../../src/config/environment.validation.js';
@@ -469,6 +470,12 @@ postgresDescribe('owner dashboard aggregates in disposable PostgreSQL', () => {
 							return operation(transaction);
 						},
 					} as unknown as TenantTransactionService;
+					await tenants.run({ organizationId: ids.otherGymId }, async (tx) => {
+						expect(await tx.organizationPaymentRefund.count({ where: { id: refundId } })).toBe(0);
+						expect(
+							await tx.organizationPayment.count({ where: { id: { in: [...paymentIds] } } }),
+						).toBe(1);
+					});
 					const dashboard = new OwnerDashboardAnalyticsService(tenants);
 					const reports = new OwnerPaymentReportsService(tenants);
 					const query = { fromDate: '2026-10-01', toDate: '2026-10-10' };
@@ -620,9 +627,11 @@ postgresDescribe('owner dashboard aggregates in disposable PostgreSQL', () => {
 			expect((await activity.list(otherGymId, { limit: 10 })).items).toEqual([]);
 			expect(
 				(
-					await prisma.organizationMember.findFirstOrThrow({
-						where: { organizationId: gymId, id: ids.memberIds[0] },
-					})
+					await new TenantTransactionService(prisma).run({ organizationId: gymId }, (tx) =>
+						tx.organizationMember.findFirstOrThrow({
+							where: { organizationId: gymId, id: ids.memberIds[0] },
+						}),
+					)
 				).reminderEmailSuppressedAt,
 			).toBeInstanceOf(Date);
 		});
@@ -651,11 +660,28 @@ postgresDescribe('owner dashboard aggregates in disposable PostgreSQL', () => {
 			expect(second.id).toBe(first.id);
 			expect(second.receiptNumber).toBe(first.receiptNumber);
 			const where = { organizationId: gymId, idempotencyKey: key };
-			expect(await prisma.organizationPayment.count({ where })).toBe(1);
-			expect(await prisma.organizationPaymentAuditEvent.count({ where })).toBe(1);
-			expect(
-				await prisma.organizationPaymentAllocation.count({ where: { paymentId: first.id } }),
-			).toBe(1);
+			const tenants = new TenantTransactionService(prisma);
+			const platform = new PlatformOrganizationsService(prisma);
+			expect(await platform.get(otherGymId)).toMatchObject({ id: otherGymId });
+			expect(await prisma.organizationPayment.count({ where })).toBe(0);
+			expect(await prisma.organizationPaymentAuditEvent.count({ where })).toBe(0);
+			await tenants.run({ organizationId: otherGymId }, async (tx) => {
+				expect(await tx.organizationPayment.count({ where })).toBe(0);
+				expect(await tx.organizationPaymentAuditEvent.count({ where })).toBe(0);
+				expect(
+					await tx.organizationPaymentAllocation.count({ where: { paymentId: first.id } }),
+				).toBe(0);
+				expect(
+					await tx.organizationMemberSubscription.count({ where: { id: subscriptionIds[0] } }),
+				).toBe(0);
+			});
+			await tenants.run(context, async (tx) => {
+				expect(await tx.organizationPayment.count({ where })).toBe(1);
+				expect(await tx.organizationPaymentAuditEvent.count({ where })).toBe(1);
+				expect(
+					await tx.organizationPaymentAllocation.count({ where: { paymentId: first.id } }),
+				).toBe(1);
+			});
 			await expect(payments.create(context, { ...input, amount: 1 }, key)).rejects.toMatchObject({
 				status: 409,
 			});
@@ -717,211 +743,227 @@ postgresDescribe('owner dashboard aggregates in disposable PostgreSQL', () => {
 				updatedAt: september,
 			})),
 		});
-		await transaction.organizationMember.createMany({
-			data: [
+		// Complete deferred ledger checks before changing the transaction-local gym.
+		for (const scope of [otherGymId, gymId]) {
+			await transaction.$queryRaw`SELECT set_config('app.current_organization_id', ${scope}, true)`;
+			await transaction.organizationMember.createMany({
+				data: [
+					{
+						id: memberIds[0],
+						organizationId: gymId,
+						name: 'Member One',
+						email: `${memberIds[0]}@example.invalid`,
+						normalizedName: 'member one',
+						phoneNumber: '+250700000101',
+						joinedOn: null,
+						createdAt: september,
+						updatedAt: september,
+					},
+					{
+						id: memberIds[1],
+						organizationId: gymId,
+						name: 'Member Two',
+						normalizedName: 'member two',
+						phoneNumber: '+250700000102',
+						joinedOn: new Date('2026-09-28T00:00:00.000Z'),
+						createdAt: october,
+						updatedAt: october,
+					},
+					{
+						id: memberIds[2],
+						organizationId: otherGymId,
+						name: 'Other Member',
+						normalizedName: 'other member',
+						phoneNumber: '+250700000103',
+						createdAt: october,
+						updatedAt: october,
+					},
+				].filter((row) => row.organizationId === scope),
+			});
+			await transaction.organizationMemberSubscription.createMany({
+				data: [
+					{
+						id: subscriptionIds[0],
+						memberId: memberIds[0],
+						membershipPlanId: planIds[0],
+						planName: 'Bronze',
+						priceRwf: 10000n,
+						startDate: new Date('2026-09-25'),
+						endDate: new Date('2026-10-24'),
+						createdAt: september,
+						updatedAt: september,
+					},
+					{
+						id: subscriptionIds[1],
+						memberId: memberIds[1],
+						membershipPlanId: planIds[1],
+						planName: 'Gold',
+						priceRwf: 20000n,
+						startDate: new Date('2026-10-02'),
+						endDate: new Date('2026-11-01'),
+						createdAt: october,
+						updatedAt: october,
+					},
+					{
+						id: subscriptionIds[2],
+						memberId: memberIds[2],
+						membershipPlanId: planIds[2],
+						planName: 'Other',
+						priceRwf: 900000n,
+						startDate: new Date('2026-10-02'),
+						endDate: new Date('2026-11-01'),
+						createdAt: october,
+						updatedAt: october,
+					},
+				]
+					.map((subscription, index) => ({
+						...subscription,
+						...(reminderDate && {
+							startDate: new Date(reminderDate.getTime() - 86400000),
+							endDate: new Date(reminderDate.getTime() + (index === 0 ? 3 : 10) * 86400000),
+						}),
+						organizationId: index === 2 ? otherGymId : gymId,
+						periodUnit: reminderDate ? MemberPeriodUnit.DAYS : MemberPeriodUnit.MONTHS,
+						periodCount: reminderDate ? (index === 0 ? 5 : 12) : 1,
+						idempotencyKey: randomUUID(),
+						requestFingerprint: 'a'.repeat(64),
+						createdByUserId: actorId,
+					}))
+					.filter((row) => row.organizationId === scope),
+			});
+			if (subscriptionsOnly) continue;
+			const payments = [
 				{
-					id: memberIds[0],
+					id: paymentIds[0],
 					organizationId: gymId,
-					name: 'Member One',
-					email: `${memberIds[0]}@example.invalid`,
-					normalizedName: 'member one',
-					phoneNumber: '+250700000101',
-					joinedOn: null,
-					createdAt: september,
-					updatedAt: september,
-				},
-				{
-					id: memberIds[1],
-					organizationId: gymId,
-					name: 'Member Two',
-					normalizedName: 'member two',
-					phoneNumber: '+250700000102',
-					joinedOn: new Date('2026-09-28T00:00:00.000Z'),
-					createdAt: october,
-					updatedAt: october,
-				},
-				{
-					id: memberIds[2],
-					organizationId: otherGymId,
-					name: 'Other Member',
-					normalizedName: 'other member',
-					phoneNumber: '+250700000103',
-					createdAt: october,
-					updatedAt: october,
-				},
-			],
-		});
-		await transaction.organizationMemberSubscription.createMany({
-			data: [
-				{
-					id: subscriptionIds[0],
 					memberId: memberIds[0],
-					membershipPlanId: planIds[0],
-					planName: 'Bronze',
-					priceRwf: 10000n,
-					startDate: new Date('2026-09-25'),
-					endDate: new Date('2026-10-24'),
-					createdAt: september,
-					updatedAt: september,
-				},
-				{
-					id: subscriptionIds[1],
-					memberId: memberIds[1],
-					membershipPlanId: planIds[1],
-					planName: 'Gold',
-					priceRwf: 20000n,
-					startDate: new Date('2026-10-02'),
-					endDate: new Date('2026-11-01'),
-					createdAt: october,
-					updatedAt: october,
-				},
-				{
-					id: subscriptionIds[2],
-					memberId: memberIds[2],
-					membershipPlanId: planIds[2],
-					planName: 'Other',
-					priceRwf: 900000n,
-					startDate: new Date('2026-10-02'),
-					endDate: new Date('2026-11-01'),
-					createdAt: october,
-					updatedAt: october,
-				},
-			].map((subscription, index) => ({
-				...subscription,
-				...(reminderDate && {
-					startDate: new Date(reminderDate.getTime() - 86400000),
-					endDate: new Date(reminderDate.getTime() + (index === 0 ? 3 : 10) * 86400000),
-				}),
-				organizationId: index === 2 ? otherGymId : gymId,
-				periodUnit: reminderDate ? MemberPeriodUnit.DAYS : MemberPeriodUnit.MONTHS,
-				periodCount: reminderDate ? (index === 0 ? 5 : 12) : 1,
-				idempotencyKey: randomUUID(),
-				requestFingerprint: 'a'.repeat(64),
-				createdByUserId: actorId,
-			})),
-		});
-		if (subscriptionsOnly) return;
-		const payments = [
-			{
-				id: paymentIds[0],
-				organizationId: gymId,
-				memberId: memberIds[0],
-				amountRwf: 5000n,
-				method: OrganizationPaymentMethod.CASH,
-				status: OrganizationPaymentStatus.CONFIRMED,
-				occurredAt: new Date('2026-09-28T08:00:00Z'),
-			},
-			{
-				id: paymentIds[1],
-				organizationId: gymId,
-				memberId: memberIds[0],
-				amountRwf: 10000n,
-				method: OrganizationPaymentMethod.CASH,
-				status: OrganizationPaymentStatus.PARTIALLY_REFUNDED,
-				occurredAt: new Date('2026-10-03T08:00:00Z'),
-			},
-			{
-				id: paymentIds[2],
-				organizationId: gymId,
-				memberId: memberIds[1],
-				amountRwf: 20000n,
-				method: OrganizationPaymentMethod.MOBILE_MONEY,
-				status: OrganizationPaymentStatus.CONFIRMED,
-				occurredAt: new Date('2026-10-04T08:00:00Z'),
-			},
-			{
-				id: paymentIds[3],
-				organizationId: otherGymId,
-				memberId: memberIds[2],
-				amountRwf: 900000n,
-				method: OrganizationPaymentMethod.CASH,
-				status: OrganizationPaymentStatus.CONFIRMED,
-				occurredAt: new Date('2026-10-05T08:00:00Z'),
-			},
-			{
-				id: paymentIds[4],
-				organizationId: gymId,
-				memberId: memberIds[1],
-				amountRwf: 7000n,
-				method: OrganizationPaymentMethod.CASH,
-				status: OrganizationPaymentStatus.PENDING,
-				occurredAt: new Date('2026-10-06T08:00:00Z'),
-			},
-		] as const;
-		await transaction.organizationPayment.createMany({
-			data: payments.map((payment) => ({
-				...payment,
-				receiptNumber:
-					`PAY-${payment.occurredAt.toISOString().slice(0, 10).replaceAll('-', '')}` +
-					`-${payment.id.slice(0, 8).toUpperCase()}`,
-				providerReference: payment.method === OrganizationPaymentMethod.CASH ? null : payment.id,
-				confirmedAt:
-					payment.status === OrganizationPaymentStatus.PENDING ? null : payment.occurredAt,
-				createdAt: payment.occurredAt,
-				updatedAt: payment.occurredAt,
-				idempotencyKey: randomUUID(),
-				requestFingerprint: 'b'.repeat(64),
-				recordedByUserId: actorId,
-			})),
-		});
-		await transaction.organizationPaymentAllocation.createMany({
-			data: [
-				{
-					id: allocationIds[0],
-					paymentId: paymentIds[0],
-					memberId: memberIds[0],
-					memberSubscriptionId: subscriptionIds[0],
 					amountRwf: 5000n,
+					method: OrganizationPaymentMethod.CASH,
+					status: OrganizationPaymentStatus.CONFIRMED,
+					occurredAt: new Date('2026-09-28T08:00:00Z'),
 				},
 				{
-					id: allocationIds[1],
+					id: paymentIds[1],
+					organizationId: gymId,
+					memberId: memberIds[0],
+					amountRwf: 10000n,
+					method: OrganizationPaymentMethod.CASH,
+					status: OrganizationPaymentStatus.PARTIALLY_REFUNDED,
+					occurredAt: new Date('2026-10-03T08:00:00Z'),
+				},
+				{
+					id: paymentIds[2],
+					organizationId: gymId,
+					memberId: memberIds[1],
+					amountRwf: 20000n,
+					method: OrganizationPaymentMethod.MOBILE_MONEY,
+					status: OrganizationPaymentStatus.CONFIRMED,
+					occurredAt: new Date('2026-10-04T08:00:00Z'),
+				},
+				{
+					id: paymentIds[3],
+					organizationId: otherGymId,
+					memberId: memberIds[2],
+					amountRwf: 900000n,
+					method: OrganizationPaymentMethod.CASH,
+					status: OrganizationPaymentStatus.CONFIRMED,
+					occurredAt: new Date('2026-10-05T08:00:00Z'),
+				},
+				{
+					id: paymentIds[4],
+					organizationId: gymId,
+					memberId: memberIds[1],
+					amountRwf: 7000n,
+					method: OrganizationPaymentMethod.CASH,
+					status: OrganizationPaymentStatus.PENDING,
+					occurredAt: new Date('2026-10-06T08:00:00Z'),
+				},
+			] as const;
+			await transaction.organizationPayment.createMany({
+				data: payments
+					.map((payment) => ({
+						...payment,
+						receiptNumber:
+							`PAY-${payment.occurredAt.toISOString().slice(0, 10).replaceAll('-', '')}` +
+							`-${payment.id.slice(0, 8).toUpperCase()}`,
+						providerReference:
+							payment.method === OrganizationPaymentMethod.CASH ? null : payment.id,
+						confirmedAt:
+							payment.status === OrganizationPaymentStatus.PENDING ? null : payment.occurredAt,
+						createdAt: payment.occurredAt,
+						updatedAt: payment.occurredAt,
+						idempotencyKey: randomUUID(),
+						requestFingerprint: 'b'.repeat(64),
+						recordedByUserId: actorId,
+					}))
+					.filter((row) => row.organizationId === scope),
+			});
+			await transaction.organizationPaymentAllocation.createMany({
+				data: [
+					{
+						id: allocationIds[0],
+						paymentId: paymentIds[0],
+						memberId: memberIds[0],
+						memberSubscriptionId: subscriptionIds[0],
+						amountRwf: 5000n,
+					},
+					{
+						id: allocationIds[1],
+						paymentId: paymentIds[1],
+						memberId: memberIds[0],
+						memberSubscriptionId: subscriptionIds[0],
+						amountRwf: 10000n,
+					},
+					{
+						id: allocationIds[2],
+						paymentId: paymentIds[2],
+						memberId: memberIds[1],
+						memberSubscriptionId: subscriptionIds[1],
+						amountRwf: 20000n,
+					},
+					{
+						id: allocationIds[3],
+						paymentId: paymentIds[3],
+						memberId: memberIds[2],
+						memberSubscriptionId: subscriptionIds[2],
+						amountRwf: 900000n,
+					},
+					{
+						id: allocationIds[4],
+						paymentId: paymentIds[4],
+						memberId: memberIds[1],
+						memberSubscriptionId: subscriptionIds[1],
+						amountRwf: 7000n,
+					},
+				]
+					.map((allocation, index) => ({
+						...allocation,
+						organizationId: index === 3 ? otherGymId : gymId,
+					}))
+					.filter((row) => row.organizationId === scope),
+			});
+			if (scope === otherGymId) {
+				await transaction.$executeRaw`SET CONSTRAINTS ALL IMMEDIATE`;
+				await transaction.$executeRaw`SET CONSTRAINTS ALL DEFERRED`;
+				continue;
+			}
+			await transaction.organizationPaymentRefund.create({
+				data: {
+					id: refundId,
+					organizationId: gymId,
 					paymentId: paymentIds[1],
 					memberId: memberIds[0],
-					memberSubscriptionId: subscriptionIds[0],
-					amountRwf: 10000n,
+					amountRwf: 2000n,
+					status: OrganizationPaymentRefundStatus.CONFIRMED,
+					reason: 'Fictional test adjustment',
+					idempotencyKey: randomUUID(),
+					requestFingerprint: 'c'.repeat(64),
+					requestedByUserId: actorId,
+					confirmedAt: new Date('2026-10-06T08:00:00Z'),
+					createdAt: new Date('2026-10-06T08:00:00Z'),
+					updatedAt: new Date('2026-10-06T08:00:00Z'),
 				},
-				{
-					id: allocationIds[2],
-					paymentId: paymentIds[2],
-					memberId: memberIds[1],
-					memberSubscriptionId: subscriptionIds[1],
-					amountRwf: 20000n,
-				},
-				{
-					id: allocationIds[3],
-					paymentId: paymentIds[3],
-					memberId: memberIds[2],
-					memberSubscriptionId: subscriptionIds[2],
-					amountRwf: 900000n,
-				},
-				{
-					id: allocationIds[4],
-					paymentId: paymentIds[4],
-					memberId: memberIds[1],
-					memberSubscriptionId: subscriptionIds[1],
-					amountRwf: 7000n,
-				},
-			].map((allocation, index) => ({
-				...allocation,
-				organizationId: index === 3 ? otherGymId : gymId,
-			})),
-		});
-		await transaction.organizationPaymentRefund.create({
-			data: {
-				id: refundId,
-				organizationId: gymId,
-				paymentId: paymentIds[1],
-				memberId: memberIds[0],
-				amountRwf: 2000n,
-				status: OrganizationPaymentRefundStatus.CONFIRMED,
-				reason: 'Fictional test adjustment',
-				idempotencyKey: randomUUID(),
-				requestFingerprint: 'c'.repeat(64),
-				requestedByUserId: actorId,
-				confirmedAt: new Date('2026-10-06T08:00:00Z'),
-				createdAt: new Date('2026-10-06T08:00:00Z'),
-				updatedAt: new Date('2026-10-06T08:00:00Z'),
-			},
-		});
+			});
+		}
 	}
 });
