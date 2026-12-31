@@ -5,6 +5,8 @@ import {
 	OrganizationMemberReminderStatus as ReminderStatus,
 	OrganizationStatus,
 	PrismaService,
+	TenantTransactionService,
+	ORGANIZATION_ENTITLEMENT,
 	type OrganizationMemberReminderDelivery,
 	type Prisma,
 } from '@nexcoderw/gym-db';
@@ -15,6 +17,8 @@ import {
 } from '../../../infrastructure/email/resend-member-reminder-email.service.js';
 import { memberToday } from '../members/owner-member-mapping.js';
 import { memberMayReceiveEmailReminder } from './member-reminder-policy.js';
+
+import { assertReminderDatabase } from './member-reminder-database.js';
 
 const BATCH_SIZE = 25;
 const MAX_ATTEMPTS = 3;
@@ -32,13 +36,17 @@ export interface ReminderDeliveryResult {
 export class MemberReminderDeliveryService {
 	constructor(
 		private readonly prisma: PrismaService,
+		private readonly tenants: TenantTransactionService,
 		private readonly email: ResendMemberReminderEmailService,
 	) {}
 
-	async runOnce(now = new Date()): Promise<ReminderDeliveryResult> {
-		await this.assertDatabase();
-		await this.prisma.organizationMemberReminderDelivery.updateMany({
+	async runOnce(at?: Date): Promise<ReminderDeliveryResult> {
+		await assertReminderDatabase(this.prisma, 'delivery');
+		const now = at ?? new Date();
+		await this.maintain({
 			where: {
+				kind: ReminderKind.MANUAL,
+				channel: ReminderChannel.EMAIL,
 				status: ReminderStatus.PROCESSING,
 				leaseExpiresAt: { lte: now },
 			},
@@ -50,7 +58,7 @@ export class MemberReminderDeliveryService {
 				messageBody: null,
 			},
 		});
-		const syntheticQueued = await this.prisma.organizationMemberReminderDelivery.updateMany({
+		const syntheticQueued = await this.maintain({
 			where: {
 				kind: ReminderKind.MANUAL,
 				channel: ReminderChannel.EMAIL,
@@ -84,40 +92,82 @@ export class MemberReminderDeliveryService {
 		let skipped = syntheticQueued.count;
 		let uncertain = 0;
 		for (const candidate of candidates) {
-			const lease = new Date(now.getTime() + LEASE_MS);
-			const result = await this.prisma.organizationMemberReminderDelivery.updateMany({
-				where: {
-					id: candidate.id,
-					organizationId: candidate.organizationId,
-					status: candidate.status,
-					attemptCount: candidate.attemptCount,
-					nextAttemptAt: { lte: now },
+			const claimedAt = at ?? new Date();
+			const lease = new Date(claimedAt.getTime() + LEASE_MS);
+			const row = await this.tenants.run(
+				{ organizationId: candidate.organizationId },
+				async (tx) => {
+					const result = await tx.organizationMemberReminderDelivery.updateMany({
+						where: {
+							id: candidate.id,
+							organizationId: candidate.organizationId,
+							kind: ReminderKind.MANUAL,
+							channel: ReminderChannel.EMAIL,
+							status: candidate.status,
+							attemptCount: candidate.attemptCount,
+							nextAttemptAt: { lte: claimedAt },
+						},
+						data: {
+							status: ReminderStatus.PROCESSING,
+							attemptCount: { increment: 1 },
+							nextAttemptAt: null,
+							leaseExpiresAt: lease,
+							lastErrorCode: null,
+						},
+					});
+					if (result.count !== 1) return null;
+					const claimedRow = await tx.organizationMemberReminderDelivery.findFirst({
+						where: { id: candidate.id, organizationId: candidate.organizationId },
+						include: {
+							member: {
+								select: {
+									isSynthetic: true,
+									email: true,
+									archivedAt: true,
+									reminderEmailOptedOutAt: true,
+									reminderEmailSuppressedAt: true,
+								},
+							},
+							subscription: { select: { startDate: true, endDate: true, cancelledAt: true } },
+							organization: {
+								select: {
+									name: true,
+									status: true,
+									featureEntitlements: {
+										where: {
+											organizationId: candidate.organizationId,
+											featureKey: ORGANIZATION_ENTITLEMENT.remindersSend,
+											enabled: true,
+											AND: [
+												{ OR: [{ startsAt: null }, { startsAt: { lte: claimedAt } }] },
+												{ OR: [{ expiresAt: null }, { expiresAt: { gt: claimedAt } }] },
+											],
+										},
+										select: { featureKey: true },
+										take: 1,
+									},
+								},
+							},
+						},
+					});
+					if (!claimedRow) throw new Error('Claimed reminder disappeared.');
+					return claimedRow;
 				},
-				data: {
-					status: ReminderStatus.PROCESSING,
-					attemptCount: { increment: 1 },
-					nextAttemptAt: null,
-					leaseExpiresAt: lease,
-					lastErrorCode: null,
-				},
-			});
-			if (result.count !== 1) continue;
+			);
+			if (!row) continue;
 			claimed += 1;
-			const row = await this.prisma.organizationMemberReminderDelivery.findFirst({
-				where: { id: candidate.id, organizationId: candidate.organizationId },
-				include: { member: true, subscription: true, organization: true },
-			});
-			if (row === null) throw new Error('Claimed reminder disappeared.');
 			if (
 				row.status !== ReminderStatus.PROCESSING ||
 				row.leaseExpiresAt?.getTime() !== lease.getTime()
 			) {
 				throw new Error('Reminder lease changed before submission.');
 			}
-			const today = memberToday(now);
+			const today = memberToday(claimedAt);
 			const endDate = row.subscription.endDate.toISOString().slice(0, 10);
 			const eligible =
 				row.kind === ReminderKind.MANUAL &&
+				row.channel === ReminderChannel.EMAIL &&
+				row.organization.featureEntitlements.length === 1 &&
 				row.organization.status === OrganizationStatus.ACTIVE &&
 				row.recipientEmail !== null &&
 				memberMayReceiveEmailReminder(row.member, row.recipientEmail) &&
@@ -163,7 +213,7 @@ export class MemberReminderDeliveryService {
 				await this.finalize(row, lease, {
 					status: ReminderStatus.ACCEPTED,
 					providerMessageId: outcome.messageId,
-					acceptedAt: now,
+					acceptedAt: claimedAt,
 					lastErrorCode: null,
 					messageSubject: null,
 					messageBody: null,
@@ -182,7 +232,9 @@ export class MemberReminderDeliveryService {
 				await this.finalize(row, lease, {
 					status: ReminderStatus.FAILED,
 					lastErrorCode: outcome.code,
-					nextAttemptAt: retry ? new Date(now.getTime() + 60_000 * 2 ** row.attemptCount) : null,
+					nextAttemptAt: retry
+						? new Date(claimedAt.getTime() + 60_000 * 2 ** row.attemptCount)
+						: null,
 					...(retry ? {} : { messageSubject: null, messageBody: null }),
 				});
 			}
@@ -190,33 +242,56 @@ export class MemberReminderDeliveryService {
 		return { claimed, accepted, skipped, uncertain };
 	}
 
+	/** Only opaque work identifiers cross the discovery boundary. Recheck eligibility on write. */
+	private async maintain({
+		where,
+		data,
+	}: {
+		where: Prisma.OrganizationMemberReminderDeliveryWhereInput;
+		data: Prisma.OrganizationMemberReminderDeliveryUpdateManyMutationInput;
+	}): Promise<{ count: number }> {
+		const rows = await this.prisma.organizationMemberReminderDelivery.findMany({
+			where,
+			select: { organizationId: true, id: true },
+			orderBy: { id: 'asc' },
+			take: BATCH_SIZE,
+		});
+		const groups = new Map<string, string[]>();
+		for (const row of rows) {
+			const ids = groups.get(row.organizationId) ?? [];
+			ids.push(row.id);
+			groups.set(row.organizationId, ids);
+		}
+		let count = 0;
+		for (const [organizationId, ids] of groups) {
+			const changed = await this.tenants.run({ organizationId }, (tx) =>
+				tx.organizationMemberReminderDelivery.updateMany({
+					where: { ...where, organizationId, id: { in: ids } },
+					data,
+				}),
+			);
+			count += changed.count;
+		}
+		return { count };
+	}
+
 	private async finalize(
 		row: OrganizationMemberReminderDelivery,
 		lease: Date,
 		data: Prisma.OrganizationMemberReminderDeliveryUpdateManyMutationInput,
 	): Promise<void> {
-		const result = await this.prisma.organizationMemberReminderDelivery.updateMany({
-			where: {
-				id: row.id,
-				organizationId: row.organizationId,
-				status: ReminderStatus.PROCESSING,
-				leaseExpiresAt: lease,
-			},
-			data: { ...data, leaseExpiresAt: null },
-		});
+		const result = await this.tenants.run({ organizationId: row.organizationId }, (tx) =>
+			tx.organizationMemberReminderDelivery.updateMany({
+				where: {
+					id: row.id,
+					organizationId: row.organizationId,
+					status: ReminderStatus.PROCESSING,
+					leaseExpiresAt: lease,
+				},
+				data: { ...data, leaseExpiresAt: null },
+			}),
+		);
 		if (result.count !== 1) throw new Error('Reminder delivery finalization is uncertain.');
-	}
-
-	private async assertDatabase(): Promise<void> {
-		const rows = await this.prisma.$queryRaw<{ ready: boolean }[]>`
-			SELECT (
-				COALESCE(has_table_privilege(current_user,
-					to_regclass('public.organization_member_reminder_deliveries'), 'SELECT'), false)
-				AND COALESCE(has_table_privilege(current_user,
-					to_regclass('public.organization_member_reminder_deliveries'), 'UPDATE'), false)
-			) AS ready
-		`;
-		if (rows[0]?.ready !== true) throw new Error('Reminder delivery database is not ready.');
 	}
 }
 
