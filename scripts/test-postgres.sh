@@ -61,6 +61,8 @@ GRANT SELECT, INSERT ON public.organizations, public.users, public.organization_
 	public.organization_payments, public.organization_payment_allocations,
 	public.organization_payment_audit_events, public.organization_payment_refunds TO gym_test;
 GRANT UPDATE ON public.organization_member_subscriptions TO gym_test;
+-- Registration locks the member and reads the current plan FOR SHARE.
+GRANT UPDATE (updated_at) ON public.organization_members, public.organization_membership_plans TO gym_test;
 GRANT SELECT, INSERT ON public.organization_feature_entitlements,
  public.organization_member_reminder_deliveries TO gym_test;
 GRANT SELECT ON public.organizations, public.organization_members,
