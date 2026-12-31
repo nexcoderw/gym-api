@@ -4,7 +4,7 @@ import {
 	OrganizationMemberReminderStatus as ReminderStatus,
 	OrganizationStatus,
 } from '@nexcoderw/gym-db';
-import type { PrismaService } from '@nexcoderw/gym-db';
+import { TenantTransactionService, type PrismaService } from '@nexcoderw/gym-db';
 
 import type { OwnerRequest } from '../../src/modules/owner/auth/owner-request.js';
 import { OwnerReminderActivityService } from '../../src/modules/owner/reminders/owner-reminder-activity.service.js';
@@ -15,11 +15,24 @@ const MEMBER_ID = '22222222-2222-4222-8222-222222222222';
 
 describe('owner reminder activity', () => {
 	const findMany = jest.fn<(input: unknown) => Promise<unknown[]>>();
-	const service = new OwnerReminderActivityService({
+	const active = jest.fn<() => Promise<unknown>>();
+	const queryRaw = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+	const client = {
+		$queryRaw: queryRaw,
+		organization: { findFirst: active },
 		organizationMemberReminderDelivery: { findMany },
-	} as unknown as PrismaService);
+	};
+	const service = new OwnerReminderActivityService(
+		new TenantTransactionService({
+			$transaction: (operation: (tx: typeof client) => Promise<unknown>) => operation(client),
+		} as unknown as PrismaService),
+	);
 
-	beforeEach(() => jest.resetAllMocks());
+	beforeEach(() => {
+		jest.resetAllMocks();
+		active.mockResolvedValue({ id: ORGANIZATION_ID });
+		queryRaw.mockResolvedValue([]);
+	});
 
 	it('returns bounded tenant-scoped activity without recipient or provider identifiers', async () => {
 		findMany.mockResolvedValueOnce([
