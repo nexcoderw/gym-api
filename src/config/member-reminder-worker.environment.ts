@@ -11,7 +11,7 @@ export interface MemberReminderWorkerEnvironment extends MemberReminderDatabaseE
 export function validateMemberReminderWorkerEnvironment(
 	input: Record<string, unknown>,
 ): MemberReminderWorkerEnvironment {
-	const database = validateMemberReminderDatabaseEnvironment(input);
+	const database = validateMemberReminderDatabaseEnvironment(input, 'delivery');
 	if (input.MEMBER_REMINDER_DELIVERY_ENABLED !== 'true') {
 		throw new Error('Member reminder delivery must be explicitly enabled.');
 	}
