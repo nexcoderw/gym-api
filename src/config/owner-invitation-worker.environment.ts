@@ -1,3 +1,4 @@
+import { workerDatabaseUrl } from './worker-database.js';
 import { loadDatabaseConfig } from '@nexcoderw/gym-db';
 
 import type { EnvironmentVariables } from './environment.types.js';
@@ -29,7 +30,7 @@ export function validateOwnerInvitationWorkerEnvironment(
 	if (settings === null)
 		throw new Error('The invitation worker requires approved, enabled delivery.');
 	const database = loadDatabaseConfig({
-		DATABASE_URL: required(input.DATABASE_URL, 'DATABASE_URL'),
+		DATABASE_URL: workerDatabaseUrl(input, 'invitations'),
 		DATABASE_POOL_MAX: optional(input.DATABASE_POOL_MAX),
 		DATABASE_CONNECTION_TIMEOUT_MS: optional(input.DATABASE_CONNECTION_TIMEOUT_MS),
 	});
