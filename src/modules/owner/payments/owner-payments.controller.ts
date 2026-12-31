@@ -42,6 +42,7 @@ import { OWNER_OPERATION_ENTITLEMENTS } from '../entitlements/owner-operation-en
 import { RequireOwnerEntitlements } from '../entitlements/require-owner-entitlements.decorator.js';
 import { CreatePaymentDto } from './dto/create-payment.dto.js';
 import { ListPaymentsQueryDto } from './dto/list-payments-query.dto.js';
+import { PaymentAttemptDto, PaymentAttemptResponseDto } from './dto/payment-attempt.dto.js';
 import { CreatePaymentRefundDto, VoidPaymentDto } from './dto/payment-command.dto.js';
 import { PaymentListResponseDto, PaymentResponseDto } from './dto/payment-response.dto.js';
 import { RegisterPaymentDto } from './dto/register-payment.dto.js';
@@ -134,6 +135,28 @@ export class OwnerPaymentsController {
 			ownerPaymentContext(request),
 			input,
 			paymentIdempotencyKey(key),
+		);
+	}
+
+	@Post('registrations/status')
+	@HttpCode(200)
+	@RequireOwnerEntitlements(...OWNER_OPERATION_ENTITLEMENTS.paymentsGet)
+	@Header('Cache-Control', 'no-store')
+	@RequireOwnerCsrf()
+	@ApiHeader({ name: 'x-owner-csrf-token', required: true })
+	@ApiOperation({
+		summary: 'Check a registration payment after an interrupted request',
+		description:
+			'Requires organization.payments.read. Only the recording owner in the original gym can retrieve the receipt. This lookup never submits a payment.',
+	})
+	@ApiOkResponse({ type: PaymentAttemptResponseDto })
+	registrationStatus(
+		@Body() input: PaymentAttemptDto,
+		@Req() request: OwnerRequest,
+	): Promise<PaymentAttemptResponseDto> {
+		return this.payments.registrationStatus(
+			ownerPaymentContext(request),
+			input.idempotencyKey.toLowerCase(),
 		);
 	}
 
