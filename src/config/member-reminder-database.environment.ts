@@ -1,3 +1,4 @@
+import { workerDatabaseUrl } from './worker-database.js';
 import { loadDatabaseConfig } from '@nexcoderw/gym-db';
 
 export interface MemberReminderDatabaseEnvironment {
@@ -10,15 +11,13 @@ export interface MemberReminderDatabaseEnvironment {
 /** Isolated delivery and reconciliation jobs use a restricted runtime database role. */
 export function validateMemberReminderDatabaseEnvironment(
 	input: Record<string, unknown>,
+	purpose: 'delivery' | 'reconciliation',
 ): MemberReminderDatabaseEnvironment {
 	const mode = input.NODE_ENV;
 	if (mode !== 'development' && mode !== 'test' && mode !== 'production') {
 		throw new Error('NODE_ENV must be explicitly set for member reminder jobs.');
 	}
-	const databaseUrl = input.DATABASE_URL;
-	if (typeof databaseUrl !== 'string' || databaseUrl.length === 0) {
-		throw new Error('DATABASE_URL is required for member reminder jobs.');
-	}
+	const databaseUrl = workerDatabaseUrl(input, purpose);
 	const database = loadDatabaseConfig({
 		DATABASE_URL: databaseUrl,
 		DATABASE_POOL_MAX: optional(input.DATABASE_POOL_MAX),
