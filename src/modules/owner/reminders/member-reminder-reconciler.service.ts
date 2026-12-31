@@ -4,12 +4,17 @@ import {
 	OrganizationMemberReminderChannel as ReminderChannel,
 	OrganizationMemberReminderStatus as ReminderStatus,
 	PrismaService,
+	TenantTransactionService,
+	OrganizationStatus,
+	type Prisma,
 } from '@nexcoderw/gym-db';
 
 import {
 	ResendMemberReminderStatusService,
 	type ReminderProviderStatus,
 } from '../../../infrastructure/email/resend-member-reminder-status.service.js';
+
+import { assertReminderDatabase } from './member-reminder-database.js';
 
 const BATCH_SIZE = 25;
 const POLL_INTERVAL_MS = 5 * 60_000;
@@ -29,27 +34,24 @@ export interface ReminderReconciliationResult {
 export class MemberReminderReconcilerService {
 	constructor(
 		private readonly prisma: PrismaService,
+		private readonly tenants: TenantTransactionService,
 		private readonly provider: ResendMemberReminderStatusService,
 	) {}
 
 	async runOnce(now = new Date()): Promise<ReminderReconciliationResult> {
-		await this.assertDatabase();
+		await assertReminderDatabase(this.prisma, 'reconciliation');
+		const eligible: Prisma.OrganizationMemberReminderDeliveryWhereInput = {
+			organization: { is: { status: OrganizationStatus.ACTIVE } },
+			channel: ReminderChannel.EMAIL,
+			status: ReminderStatus.ACCEPTED,
+			providerMessageId: { not: null },
+			acceptedAt: { gte: new Date(now.getTime() - PROVIDER_RETENTION_MS) },
+			updatedAt: { lte: new Date(now.getTime() - POLL_INTERVAL_MS) },
+			member: { is: { isSynthetic: false } },
+		};
 		const rows = await this.prisma.organizationMemberReminderDelivery.findMany({
-			where: {
-				channel: ReminderChannel.EMAIL,
-				status: ReminderStatus.ACCEPTED,
-				providerMessageId: { not: null },
-				acceptedAt: { gte: new Date(now.getTime() - PROVIDER_RETENTION_MS) },
-				updatedAt: { lte: new Date(now.getTime() - POLL_INTERVAL_MS) },
-				member: { is: { isSynthetic: false } },
-			},
-			select: {
-				id: true,
-				organizationId: true,
-				memberId: true,
-				recipientEmail: true,
-				providerMessageId: true,
-			},
+			where: eligible,
+			select: { id: true, organizationId: true },
 			orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }],
 			take: BATCH_SIZE,
 		});
@@ -61,7 +63,20 @@ export class MemberReminderReconcilerService {
 			failed: 0,
 			unavailable: 0,
 		};
-		for (const row of rows) {
+		for (const candidate of rows) {
+			const row = await this.tenants.run({ organizationId: candidate.organizationId }, (tx) =>
+				tx.organizationMemberReminderDelivery.findFirst({
+					where: { ...eligible, organizationId: candidate.organizationId, id: candidate.id },
+					select: {
+						id: true,
+						organizationId: true,
+						memberId: true,
+						recipientEmail: true,
+						providerMessageId: true,
+					},
+				}),
+			);
+			if (!row) continue;
 			if (row.providerMessageId === null || row.recipientEmail === null) continue;
 			result.checked += 1;
 			const state = await this.provider.get(row.providerMessageId, row.recipientEmail);
@@ -95,12 +110,15 @@ export class MemberReminderReconcilerService {
 		state: ReminderProviderStatus,
 		now: Date,
 	): Promise<boolean> {
-		return this.prisma.$transaction(async (transaction) => {
+		return this.tenants.run({ organizationId: row.organizationId }, async (transaction) => {
 			const result = await transaction.organizationMemberReminderDelivery.updateMany({
 				where: {
 					id: row.id,
 					organizationId: row.organizationId,
 					status: ReminderStatus.ACCEPTED,
+					memberId: row.memberId,
+					recipientEmail: row.recipientEmail,
+					organization: { is: { status: OrganizationStatus.ACTIVE } },
 					providerMessageId: row.providerMessageId,
 				},
 				data: {
@@ -134,19 +152,5 @@ export class MemberReminderReconcilerService {
 			}
 			return true;
 		});
-	}
-
-	private async assertDatabase(): Promise<void> {
-		const rows = await this.prisma.$queryRaw<{ ready: boolean }[]>`
-			SELECT (
-				COALESCE(has_table_privilege(current_user,
-					to_regclass('public.organization_member_reminder_deliveries'), 'SELECT'), false)
-				AND COALESCE(has_table_privilege(current_user,
-					to_regclass('public.organization_member_reminder_deliveries'), 'UPDATE'), false)
-				AND COALESCE(has_table_privilege(current_user,
-					to_regclass('public.organization_members'), 'UPDATE'), false)
-			) AS ready
-		`;
-		if (rows[0]?.ready !== true) throw new Error('Reminder reconciliation database is not ready.');
 	}
 }
