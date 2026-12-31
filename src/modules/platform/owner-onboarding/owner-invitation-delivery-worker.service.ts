@@ -49,7 +49,7 @@ export class OwnerInvitationDeliveryWorkerService {
 		if (!/^[A-Za-z0-9._:-]{1,120}$/u.test(workerId))
 			throw new Error('A stable worker identity is required.');
 		const settings = this.gate.settings();
-		await this.gate.assertDatabase();
+		await this.gate.assertDatabase('worker');
 		const candidates = await this.prisma.$queryRaw<Candidate[]>`
 			SELECT id, organization_id AS "organizationId", owner_invitation_id AS "ownerInvitationId"
 			FROM public.organization_owner_invitation_deliveries
