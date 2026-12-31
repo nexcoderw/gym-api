@@ -1,3 +1,4 @@
+import { WORKER_DATABASE } from './worker-database.js';
 import {
 	NODE_ENVIRONMENTS,
 	type EnvironmentVariables,
@@ -253,6 +254,18 @@ export function validateEnvironment(input: Record<string, unknown>): Environment
 		'DATABASE_URL',
 		nodeEnvironment === 'production' ? undefined : DEFAULT_DATABASE_URL,
 	);
+	let runtimeLogin: string;
+	try {
+		const target = new URL(databaseUrl);
+		if (target.searchParams.has('user') || target.searchParams.has('options')) throw new Error();
+		runtimeLogin = decodeURIComponent(target.username);
+	} catch {
+		throw new Error('DATABASE_URL requires a valid runtime login without overrides.');
+	}
+	if (Object.values(WORKER_DATABASE).some(({ role }) => role === runtimeLogin)) {
+		throw new Error('The HTTP API cannot use a background worker login.');
+	}
+
 	const bootstrapEnabled = parseBoolean(
 		input.PLATFORM_OWNER_BOOTSTRAP_ENABLED,
 		'PLATFORM_OWNER_BOOTSTRAP_ENABLED',
