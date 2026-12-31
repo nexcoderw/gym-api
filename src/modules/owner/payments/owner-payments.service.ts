@@ -17,6 +17,7 @@ import { memberJoinedOn } from '../members/owner-member-mapping.js';
 import { memberPeriod } from '../members/member-period.js';
 import { registerMemberPlan } from '../members/member-plan-registration.js';
 import type { CreatePaymentDto } from './dto/create-payment.dto.js';
+import type { PaymentAttemptResponseDto } from './dto/payment-attempt.dto.js';
 import type { RegisterPaymentDto } from './dto/register-payment.dto.js';
 import { PaymentOrder, type ListPaymentsQueryDto } from './dto/list-payments-query.dto.js';
 import type { CreatePaymentRefundDto, VoidPaymentDto } from './dto/payment-command.dto.js';
@@ -104,7 +105,7 @@ export class OwnerPaymentsService {
 			return await this.tenants.run(context, async (transaction) => {
 				const replay = await paymentReplay(
 					transaction,
-					context.organizationId,
+					context,
 					idempotencyKey,
 					fingerprint,
 				);
@@ -132,6 +133,34 @@ export class OwnerPaymentsService {
 				if (replay !== null) return replay;
 			}
 
+			throw paymentFailure(error);
+		}
+	}
+
+	/** A reference selects an attempt only within the current owner's gym. */
+	async registrationStatus(
+		context: OwnerPaymentContext,
+		idempotencyKey: string,
+	): Promise<PaymentAttemptResponseDto> {
+		try {
+			return await this.tenants.run(context, async (transaction) => {
+				const row = await transaction.organizationPayment.findFirst({
+					where: {
+						organizationId: context.organizationId,
+						recordedByUserId: context.actorUserId,
+						idempotencyKey,
+						allocations: {
+							some: {
+								organizationId: context.organizationId,
+								memberSubscription: { is: { idempotencyKey, createdByUserId: context.actorUserId } },
+							},
+						},
+					},
+					select: PAYMENT_SELECT,
+				});
+				return { payment: row === null ? null : paymentResponse(row) };
+			});
+		} catch (error: unknown) {
 			throw paymentFailure(error);
 		}
 	}
@@ -192,7 +221,7 @@ export class OwnerPaymentsService {
 				async (transaction) => {
 					const replay = await paymentReplay(
 						transaction,
-						context.organizationId,
+						context,
 						idempotencyKey,
 						fingerprint,
 					);
@@ -467,7 +496,7 @@ export class OwnerPaymentsService {
 			return await this.tenants.run(context, async (transaction) => {
 				const replay = await paymentReplay(
 					transaction,
-					context.organizationId,
+					context,
 					idempotencyKey,
 					fingerprint,
 				);
@@ -518,7 +547,7 @@ async function recordPayment(
 		// A matching command may have committed while this transaction waited for the lock.
 		const replay = await paymentReplay(
 			transaction,
-			context.organizationId,
+			context,
 			input.idempotencyKey,
 			input.fingerprint,
 		);
@@ -649,18 +678,18 @@ async function findPayment(
 
 async function paymentReplay(
 	transaction: Prisma.TransactionClient,
-	organizationId: string,
+	context: OwnerPaymentContext,
 	idempotencyKey: string,
 	fingerprint: string,
 ): Promise<PaymentRow | null> {
 	const row = await transaction.organizationPayment.findFirst({
-		where: { organizationId, idempotencyKey },
-		select: { ...PAYMENT_SELECT, requestFingerprint: true },
+		where: { organizationId: context.organizationId, idempotencyKey },
+		select: { ...PAYMENT_SELECT, requestFingerprint: true, recordedByUserId: true },
 	});
 
 	if (row === null) return null;
 
-	if (row.requestFingerprint !== fingerprint) {
+	if (row.recordedByUserId !== context.actorUserId || row.requestFingerprint !== fingerprint) {
 		throw paymentConflict(
 			'PAYMENT_IDEMPOTENCY_CONFLICT',
 			'This idempotency key was already used for a different payment command.',
