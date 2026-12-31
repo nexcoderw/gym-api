@@ -3,6 +3,7 @@ import { Test, type TestingModule } from '@nestjs/testing';
 import {
 	OrganizationMemberReminderStatus as ReminderStatus,
 	PrismaService,
+	TenantTransactionService,
 } from '@nexcoderw/gym-db';
 
 import { validateMemberReminderReconcilerEnvironment } from '../../src/config/member-reminder-reconciler.environment.js';
@@ -23,10 +24,16 @@ const row = {
 };
 
 interface Transaction {
-	organizationMemberReminderDelivery: { updateMany: typeof updateMany };
+	$queryRaw: typeof scope;
+	organizationMemberReminderDelivery: {
+		updateMany: typeof updateMany;
+		findFirst: typeof findFirst;
+	};
 	organizationMember: { updateMany: typeof suppress };
 }
 
+const findFirst = jest.fn<(input: unknown) => Promise<unknown>>();
+const scope = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const updateMany = jest.fn<(input: unknown) => Promise<{ count: number }>>();
 const suppress = jest.fn<(input: unknown) => Promise<{ count: number }>>();
 
@@ -41,20 +48,23 @@ describe('member reminder reconciler', () => {
 
 	beforeEach(async () => {
 		jest.resetAllMocks();
-		findMany.mockResolvedValue([row]);
+		findMany.mockResolvedValue([{ id: ID, organizationId: ORGANIZATION_ID }]);
+		findFirst.mockResolvedValue(row);
 		preflight.mockResolvedValue([{ ready: true }]);
 		get.mockResolvedValue({ kind: 'delivered' });
 		updateMany.mockResolvedValue({ count: 1 });
 		suppress.mockResolvedValue({ count: 1 });
 		transaction.mockImplementation((callback) =>
 			callback({
-				organizationMemberReminderDelivery: { updateMany },
+				$queryRaw: scope,
+				organizationMemberReminderDelivery: { updateMany, findFirst },
 				organizationMember: { updateMany: suppress },
 			}),
 		);
 		module = await Test.createTestingModule({
 			providers: [
 				MemberReminderReconcilerService,
+				TenantTransactionService,
 				{
 					provide: PrismaService,
 					useValue: {
@@ -87,6 +97,10 @@ describe('member reminder reconciler', () => {
 				member: { is: { isSynthetic: false } },
 			},
 			take: 25,
+		});
+		expect(scope).toHaveBeenCalledTimes(2);
+		expect(findFirst.mock.calls[0]?.[0]).toMatchObject({
+			where: { organizationId: ORGANIZATION_ID, id: ID },
 		});
 		expect(get).toHaveBeenCalledWith(MESSAGE_ID, 'member@example.com');
 		expect(updateMany.mock.calls[0]?.[0]).toMatchObject({
@@ -129,6 +143,12 @@ describe('member reminder reconciler', () => {
 		expect(suppress).not.toHaveBeenCalled();
 	});
 
+	it('ignores a suspended or changed candidate before any provider request', async () => {
+		findFirst.mockResolvedValueOnce(null);
+		await service.runOnce(NOW);
+		expect(get).not.toHaveBeenCalled();
+		expect(updateMany).not.toHaveBeenCalled();
+	});
 	it('fails closed before provider calls when database grants are missing', async () => {
 		preflight.mockResolvedValueOnce([{ ready: false }]);
 		await expect(service.runOnce(NOW)).rejects.toThrow('not ready');
@@ -139,7 +159,7 @@ describe('member reminder reconciler', () => {
 describe('member reminder reconciliation environment', () => {
 	const configuration = {
 		NODE_ENV: 'test',
-		DATABASE_URL: 'postgresql://gym_app:fictional@localhost:5432/gym_test',
+		DATABASE_URL: 'postgresql://gym_reminder_reconciler:fictional@localhost:5432/gym_test',
 		MEMBER_REMINDER_RECONCILIATION_ENABLED: 'true',
 		RESEND_REMINDER_RECONCILER_API_KEY: 're_fictional_full_access',
 		MEMBER_REMINDER_FROM_EMAIL: 'reminders@notify.example.invalid',
