@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import {
 	ConflictException,
+	ForbiddenException,
+	HttpException,
 	Injectable,
 	NotFoundException,
 	ServiceUnavailableException,
@@ -10,7 +12,9 @@ import {
 	OrganizationMemberReminderChannel as ReminderChannel,
 	OrganizationMemberReminderKind as ReminderKind,
 	OrganizationMemberReminderStatus as ReminderStatus,
-	PrismaService,
+	TenantTransactionService,
+	OrganizationStatus,
+	type TenantTransactionCallback,
 	type Prisma,
 } from '@nexcoderw/gym-db';
 
@@ -80,118 +84,143 @@ type ManualReminderRow = Prisma.OrganizationMemberSubscriptionGetPayload<{
 	select: typeof MANUAL_REMINDER_SELECT;
 }>;
 
-/** Read-only owner activity; provider identifiers and recipient addresses remain private. */
+/** Scoped owner reminder operations; provider identifiers and recipient addresses remain private. */
 @Injectable()
 export class OwnerReminderActivityService {
-	constructor(private readonly prisma: PrismaService) {}
+	constructor(private readonly tenants: TenantTransactionService) {}
+
+	private async scoped<T>(
+		organizationId: string,
+		operation: TenantTransactionCallback<T>,
+	): Promise<T> {
+		try {
+			return await this.tenants.run({ organizationId }, async (tx) => {
+				const active = await tx.organization.findFirst({
+					where: { id: organizationId, status: OrganizationStatus.ACTIVE },
+					select: { id: true },
+				});
+				if (!active) throw new ForbiddenException('Active gym access is required.');
+				return operation(tx);
+			});
+		} catch (error: unknown) {
+			if (error instanceof HttpException) throw error;
+			throw reminderUnavailable(error);
+		}
+	}
 
 	async upcoming(
 		organizationId: string,
 		query: UpcomingReminderQueryDto,
 		now = new Date(),
 	): Promise<UpcomingReminderResponseDto> {
-		const today = memberToday(now);
-		const end = addDays(today, 14);
-		const where: Prisma.OrganizationMemberSubscriptionWhereInput = {
-			organizationId,
-			cancelledAt: null,
-			startDate: { lte: new Date(`${today}T00:00:00.000Z`) },
-			endDate: {
-				gte: new Date(`${today}T00:00:00.000Z`),
-				lte: new Date(`${end}T00:00:00.000Z`),
-			},
-			member: { is: { archivedAt: null, isSynthetic: false } },
-			...(query.search === undefined
-				? {}
-				: {
-						OR: [
-							{ member: { is: { name: { contains: query.search, mode: 'insensitive' } } } },
-							{ planName: { contains: query.search, mode: 'insensitive' } },
-						],
-					}),
-		};
-		if (query.cursor !== undefined) {
-			const cursor = await this.prisma.organizationMemberSubscription
-				.findFirst({ where: { ...where, id: query.cursor }, select: { id: true } })
-				.catch((error: unknown) => {
-					throw reminderUnavailable(error);
+		return this.scoped(organizationId, async (tx) => {
+			const today = memberToday(now);
+			const end = addDays(today, 14);
+			const where: Prisma.OrganizationMemberSubscriptionWhereInput = {
+				organizationId,
+				cancelledAt: null,
+				startDate: { lte: new Date(`${today}T00:00:00.000Z`) },
+				endDate: {
+					gte: new Date(`${today}T00:00:00.000Z`),
+					lte: new Date(`${end}T00:00:00.000Z`),
+				},
+				member: { is: { archivedAt: null, isSynthetic: false } },
+				...(query.search === undefined
+					? {}
+					: {
+							OR: [
+								{ member: { is: { name: { contains: query.search, mode: 'insensitive' } } } },
+								{ planName: { contains: query.search, mode: 'insensitive' } },
+							],
+						}),
+			};
+			if (query.cursor !== undefined) {
+				const cursor = await tx.organizationMemberSubscription.findFirst({
+					where: { ...where, id: query.cursor },
+					select: { id: true, endDate: true },
 				});
-			if (cursor === null) throw new NotFoundException('Reminder page is no longer available.');
-		}
-		const rows: UpcomingReminderRow[] = await this.prisma.organizationMemberSubscription
-			.findMany({
+				if (cursor === null) throw new NotFoundException('Reminder page is no longer available.');
+				where.AND = [
+					{
+						OR: [
+							{ endDate: { gt: cursor.endDate } },
+							{ endDate: cursor.endDate, id: { gt: cursor.id } },
+						],
+					},
+				];
+			}
+			const rows: UpcomingReminderRow[] = await tx.organizationMemberSubscription.findMany({
 				where,
-				select: UPCOMING_REMINDER_SELECT,
+				select: {
+					...UPCOMING_REMINDER_SELECT,
+					reminderDeliveries: {
+						...UPCOMING_REMINDER_SELECT.reminderDeliveries,
+						where: { ...UPCOMING_REMINDER_SELECT.reminderDeliveries.where, organizationId },
+					},
+				},
 				orderBy: [{ endDate: 'asc' }, { id: 'asc' }],
-				...(query.cursor === undefined ? {} : { cursor: { id: query.cursor }, skip: 1 }),
-				take: query.limit + 1,
-			})
-			.catch((error: unknown) => {
-				throw reminderUnavailable(error);
-			});
-		const hasMore = rows.length > query.limit;
-		return {
-			items: rows.slice(0, query.limit).map((row) => ({
-				subscriptionId: row.id,
-				memberId: row.memberId,
-				memberName: row.member.name,
-				planName: row.planName,
-				endDate: row.endDate.toISOString().slice(0, 10),
-				daysRemaining: daysBetween(today, row.endDate.toISOString().slice(0, 10)),
-				canSend: memberMayReceiveEmailReminder(row.member) && row.reminderDeliveries.length === 0,
-				manualStatus: row.reminderDeliveries[0]?.status ?? null,
-			})),
-			nextCursor: hasMore ? (rows[query.limit - 1]?.id ?? null) : null,
-		};
-	}
 
+				take: query.limit + 1,
+			});
+			const hasMore = rows.length > query.limit;
+			return {
+				items: rows.slice(0, query.limit).map((row) => ({
+					subscriptionId: row.id,
+					memberId: row.memberId,
+					memberName: row.member.name,
+					planName: row.planName,
+					endDate: row.endDate.toISOString().slice(0, 10),
+					daysRemaining: daysBetween(today, row.endDate.toISOString().slice(0, 10)),
+					canSend: memberMayReceiveEmailReminder(row.member) && row.reminderDeliveries.length === 0,
+					manualStatus: row.reminderDeliveries[0]?.status ?? null,
+				})),
+				nextCursor: hasMore ? (rows[query.limit - 1]?.id ?? null) : null,
+			};
+		});
+	}
 	async queueManual(
 		organizationId: string,
 		subscriptionId: string,
 		input: SendManualReminderDto,
 		now = new Date(),
 	): Promise<QueuedReminderResponseDto> {
-		const today = memberToday(now);
-		const row: ManualReminderRow | null = await this.prisma.organizationMemberSubscription
-			.findFirst({
+		return this.scoped(organizationId, async (tx) => {
+			const today = memberToday(now);
+			const row: ManualReminderRow | null = await tx.organizationMemberSubscription.findFirst({
 				where: {
 					id: subscriptionId,
 					organizationId,
 					member: { is: { isSynthetic: false } },
 				},
 				select: MANUAL_REMINDER_SELECT,
-			})
-			.catch((error: unknown) => {
-				throw reminderUnavailable(error);
 			});
-		if (row === null) throw new NotFoundException('Membership registration not found.');
-		const email = row.member.email?.trim();
-		if (
-			row.cancelledAt !== null ||
-			row.member.archivedAt !== null ||
-			!memberMayReceiveEmailReminder(row.member) ||
-			email === undefined ||
-			email === '' ||
-			row.startDate.toISOString().slice(0, 10) > today ||
-			row.endDate.toISOString().slice(0, 10) < today ||
-			row.endDate.toISOString().slice(0, 10) > addDays(today, 14)
-		) {
-			throw new ConflictException('This membership is not eligible for an email reminder.');
-		}
-		const id = randomUUID();
-		const providerIdempotencyKey = createHash('sha256')
-			.update(
-				[
-					'member-reminder-v1',
-					organizationId,
-					subscriptionId,
-					ReminderKind.MANUAL,
-					ReminderChannel.EMAIL,
-				].join('\x1f'),
-			)
-			.digest('hex');
-		const created = await this.prisma.organizationMemberReminderDelivery
-			.createMany({
+			if (row === null) throw new NotFoundException('Membership registration not found.');
+			const email = row.member.email?.trim();
+			if (
+				row.cancelledAt !== null ||
+				row.member.archivedAt !== null ||
+				!memberMayReceiveEmailReminder(row.member) ||
+				email === undefined ||
+				email === '' ||
+				row.startDate.toISOString().slice(0, 10) > today ||
+				row.endDate.toISOString().slice(0, 10) < today ||
+				row.endDate.toISOString().slice(0, 10) > addDays(today, 14)
+			) {
+				throw new ConflictException('This membership is not eligible for an email reminder.');
+			}
+			const id = randomUUID();
+			const providerIdempotencyKey = createHash('sha256')
+				.update(
+					[
+						'member-reminder-v1',
+						organizationId,
+						subscriptionId,
+						ReminderKind.MANUAL,
+						ReminderChannel.EMAIL,
+					].join('\x1f'),
+				)
+				.digest('hex');
+			const created = await tx.organizationMemberReminderDelivery.createMany({
 				data: [
 					{
 						id,
@@ -209,22 +238,19 @@ export class OwnerReminderActivityService {
 					},
 				],
 				skipDuplicates: true,
-			})
-			.catch((error: unknown) => {
-				throw reminderUnavailable(error);
 			});
-		if (created.count !== 1) {
-			throw new ConflictException('A manual reminder already exists for this membership.');
-		}
-		return { id, status: ReminderStatus.QUEUED };
+			if (created.count !== 1) {
+				throw new ConflictException('A manual reminder already exists for this membership.');
+			}
+			return { id, status: ReminderStatus.QUEUED };
+		});
 	}
-
 	async list(
 		organizationId: string,
 		query: ReminderActivityQueryDto,
 	): Promise<ReminderActivityResponseDto> {
-		const rows = await this.prisma.organizationMemberReminderDelivery
-			.findMany({
+		return this.scoped(organizationId, async (tx) => {
+			const rows = await tx.organizationMemberReminderDelivery.findMany({
 				where: { organizationId, status: { in: [...VISIBLE_STATUSES] } },
 				select: {
 					id: true,
@@ -239,30 +265,22 @@ export class OwnerReminderActivityService {
 				},
 				orderBy: [{ dueDate: 'desc' }, { id: 'desc' }],
 				take: query.limit,
-			})
-			.catch((error: unknown) => {
-				throw new ServiceUnavailableException(
-					{
-						code: 'REMINDER_ACTIVITY_UNAVAILABLE',
-						message: 'Reminder activity is temporarily unavailable.',
-					},
-					{ cause: error },
-				);
 			});
-		return {
-			items: rows.map((row): ReminderActivityItemDto => ({
-				id: row.id,
-				memberId: row.memberId,
-				memberName: row.member.name,
-				planName: row.subscription.planName,
-				kind: row.kind,
-				status: row.status,
-				dueDate: row.dueDate.toISOString().slice(0, 10),
-				endDate: row.subscription.endDate.toISOString().slice(0, 10),
-				acceptedAt: row.acceptedAt?.toISOString() ?? null,
-				deliveredAt: row.deliveredAt?.toISOString() ?? null,
-			})),
-		};
+			return {
+				items: rows.map((row): ReminderActivityItemDto => ({
+					id: row.id,
+					memberId: row.memberId,
+					memberName: row.member.name,
+					planName: row.subscription.planName,
+					kind: row.kind,
+					status: row.status,
+					dueDate: row.dueDate.toISOString().slice(0, 10),
+					endDate: row.subscription.endDate.toISOString().slice(0, 10),
+					acceptedAt: row.acceptedAt?.toISOString() ?? null,
+					deliveredAt: row.deliveredAt?.toISOString() ?? null,
+				})),
+			};
+		});
 	}
 }
 
