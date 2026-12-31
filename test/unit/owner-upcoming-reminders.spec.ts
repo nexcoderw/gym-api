@@ -1,6 +1,6 @@
 import { jest } from '@jest/globals';
 import { ConflictException, NotFoundException } from '@nestjs/common';
-import type { PrismaService } from '@nexcoderw/gym-db';
+import { TenantTransactionService, type PrismaService } from '@nexcoderw/gym-db';
 
 import { OwnerReminderActivityService } from '../../src/modules/owner/reminders/owner-reminder-activity.service.js';
 
@@ -32,13 +32,39 @@ describe('owner upcoming reminders', () => {
 	const findMany = jest.fn<(input: unknown) => Promise<unknown[]>>();
 	const findFirst = jest.fn<(input: unknown) => Promise<unknown>>();
 	const createMany = jest.fn<(input: unknown) => Promise<{ count: number }>>();
-	const service = new OwnerReminderActivityService({
+	const active = jest.fn<() => Promise<unknown>>();
+	const queryRaw = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+	const client = {
+		$queryRaw: queryRaw,
+		organization: { findFirst: active },
 		organizationMemberSubscription: { findMany, findFirst },
 		organizationMemberReminderDelivery: { createMany },
-	} as unknown as PrismaService);
+	};
+	const service = new OwnerReminderActivityService(
+		new TenantTransactionService({
+			$transaction: (operation: (tx: typeof client) => Promise<unknown>) => operation(client),
+		} as unknown as PrismaService),
+	);
 
-	beforeEach(() => jest.resetAllMocks());
+	beforeEach(() => {
+		jest.resetAllMocks();
+		active.mockResolvedValue({ id: ORGANIZATION_ID });
+		queryRaw.mockResolvedValue([]);
+	});
 
+	it('refuses a suspended gym and a failed scope before reading any recipient', async () => {
+		active.mockResolvedValueOnce(null);
+		await expect(
+			service.queueManual(ORGANIZATION_ID, SUBSCRIPTION_ID, MESSAGE, NOW),
+		).rejects.toMatchObject({ status: 403 });
+		queryRaw.mockRejectedValueOnce(new Error('private'));
+		await expect(service.upcoming(ORGANIZATION_ID, { limit: 10 }, NOW)).rejects.toMatchObject({
+			status: 503,
+		});
+		expect(findFirst).not.toHaveBeenCalled();
+		expect(findMany).not.toHaveBeenCalled();
+		expect(createMany).not.toHaveBeenCalled();
+	});
 	it('returns a tenant-scoped 14-day page without addresses', async () => {
 		findMany.mockResolvedValueOnce([eligible]);
 		const result = await service.upcoming(ORGANIZATION_ID, { limit: 24 }, NOW);
