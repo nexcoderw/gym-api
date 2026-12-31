@@ -22,5 +22,6 @@ the end-user session must still be authorized. Platform support access uses a se
 ## Isolation coverage
 
 Tenant IDs must appear in database queries, cache keys, queued jobs, files/exports, reports, search,
-notifications, webhooks, and audit events. Tests create fictional Soho and Power Gym tenants and prove
-cross-organization and cross-branch denial.
+notifications, webhooks, and audit events. Tests exercise fictional gyms and verify branch context cleanup.
+Branch authorization requires a branch data model. See the [tenant access inventory](../security/tenant-access.md)
+for the current scope and the worker and platform exceptions.
