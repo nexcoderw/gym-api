@@ -11,7 +11,7 @@ export interface MemberReminderReconcilerEnvironment extends MemberReminderDatab
 export function validateMemberReminderReconcilerEnvironment(
 	input: Record<string, unknown>,
 ): MemberReminderReconcilerEnvironment {
-	const database = validateMemberReminderDatabaseEnvironment(input);
+	const database = validateMemberReminderDatabaseEnvironment(input, 'reconciliation');
 	if (input.MEMBER_REMINDER_RECONCILIATION_ENABLED !== 'true') {
 		throw new Error('Member reminder reconciliation must be explicitly enabled.');
 	}
