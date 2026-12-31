@@ -1,6 +1,17 @@
 import { validateEnvironment } from '../../src/config/environment.validation.js';
 
 describe('validateEnvironment', () => {
+	it.each(['gym_invitation_worker', 'gym_reminder_sender', 'gym_reminder_reconciler'])(
+		'rejects worker login %s in the HTTP application',
+		(role) => {
+			expect(() =>
+				validateEnvironment({
+					NODE_ENV: 'test',
+					DATABASE_URL: 'postgresql://' + role + ':fictional@localhost/gym_test',
+				}),
+			).toThrow('worker login');
+		},
+	);
 	it('returns safe development defaults', () => {
 		expect(validateEnvironment({ NODE_ENV: 'development' })).toEqual({
 			NODE_ENV: 'development',
