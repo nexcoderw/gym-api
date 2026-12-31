@@ -2,6 +2,8 @@ import { jest } from '@jest/globals';
 import { Test, type TestingModule } from '@nestjs/testing';
 import {
 	OrganizationMemberReminderKind as ReminderKind,
+	OrganizationMemberReminderChannel as ReminderChannel,
+	TenantTransactionService,
 	OrganizationMemberReminderStatus as ReminderStatus,
 	OrganizationStatus,
 	PrismaService,
@@ -28,7 +30,12 @@ const row = {
 	providerIdempotencyKey: 'a'.repeat(64),
 	messageSubject: 'Your membership ends soon',
 	messageBody: 'Hello, please renew.',
-	organization: { name: 'Soho Gym', status: OrganizationStatus.ACTIVE },
+	organization: {
+		name: 'Soho Gym',
+		status: OrganizationStatus.ACTIVE,
+		featureEntitlements: [{ featureKey: 'organization.reminders.send' }],
+	},
+	channel: ReminderChannel.EMAIL,
 	member: {
 		isSynthetic: false,
 		email: 'member@example.com',
@@ -49,6 +56,7 @@ describe('member reminder delivery', () => {
 	let service: MemberReminderDeliveryService;
 	const updateMany = jest.fn<(input: unknown) => Promise<{ count: number }>>();
 	const findMany = jest.fn<(input: unknown) => Promise<unknown[]>>();
+	const scope = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 	const findFirst = jest.fn<(input: unknown) => Promise<unknown>>();
 	const preflight = jest.fn<(input: unknown) => Promise<{ ready: boolean }[]>>();
 	const send = jest.fn<(input: unknown) => Promise<unknown>>();
@@ -59,20 +67,29 @@ describe('member reminder delivery', () => {
 			const where = (input as { where?: { member?: unknown } }).where;
 			return Promise.resolve({ count: where?.member === undefined ? 1 : 0 });
 		});
-		findMany.mockResolvedValue([
-			{ id: ID, organizationId: ORGANIZATION_ID, status: ReminderStatus.QUEUED, attemptCount: 0 },
-		]);
+		findMany
+			.mockResolvedValueOnce([{ id: ID, organizationId: ORGANIZATION_ID }])
+			.mockResolvedValueOnce([{ id: ID, organizationId: ORGANIZATION_ID }])
+			.mockResolvedValue([
+				{ id: ID, organizationId: ORGANIZATION_ID, status: ReminderStatus.QUEUED, attemptCount: 0 },
+			]);
 		findFirst.mockResolvedValue(row);
 		preflight.mockResolvedValue([{ ready: true }]);
 		send.mockResolvedValue({ kind: 'accepted', messageId: MESSAGE_ID });
 		module = await Test.createTestingModule({
 			providers: [
 				MemberReminderDeliveryService,
+				TenantTransactionService,
 				{
 					provide: PrismaService,
 					useValue: {
 						$queryRaw: preflight,
-						organizationMemberReminderDelivery: { updateMany, findMany, findFirst },
+						$transaction: (operation: (tx: unknown) => Promise<unknown>) =>
+							operation({
+								$queryRaw: scope,
+								organizationMemberReminderDelivery: { updateMany, findFirst },
+							}),
+						organizationMemberReminderDelivery: { findMany },
 					},
 				},
 				{ provide: ResendMemberReminderEmailService, useValue: { send } },
@@ -92,6 +109,8 @@ describe('member reminder delivery', () => {
 			skipped: 0,
 			uncertain: 0,
 		});
+		expect(scope).toHaveBeenCalledTimes(4);
+		for (const call of scope.mock.calls) expect(call.slice(1)).toEqual([ORGANIZATION_ID, '']);
 		expect(send).toHaveBeenCalledWith({
 			recipient: 'member@example.com',
 			member: row.member,
@@ -128,7 +147,7 @@ describe('member reminder delivery', () => {
 	it('selects only manual reminders for delivery', async () => {
 		findMany.mockResolvedValueOnce([]);
 		await service.runOnce(NOW);
-		expect(findMany.mock.calls[0]?.[0]).toMatchObject({
+		expect(findMany.mock.calls[2]?.[0]).toMatchObject({
 			where: {
 				kind: ReminderKind.MANUAL,
 				member: { is: { isSynthetic: false } },
@@ -184,6 +203,10 @@ describe('member reminder delivery', () => {
 			change: { member: { ...row.member, reminderEmailSuppressedAt: NOW } },
 		},
 		{ label: 'cancelled', change: { subscription: { ...row.subscription, cancelledAt: NOW } } },
+		{
+			label: 'disabled entitlement',
+			change: { organization: { ...row.organization, featureEntitlements: [] } },
+		},
 		{
 			label: 'suspended gym',
 			change: { organization: { ...row.organization, status: OrganizationStatus.SUSPENDED } },
@@ -257,12 +280,22 @@ describe('member reminder delivery', () => {
 describe('member reminder delivery environment', () => {
 	const configuration = {
 		NODE_ENV: 'test',
-		DATABASE_URL: 'postgresql://gym_app:fictional@localhost:5432/gym_test',
+		DATABASE_URL: 'postgresql://gym_reminder_sender:fictional@localhost:5432/gym_test',
 		MEMBER_REMINDER_DELIVERY_ENABLED: 'true',
 		RESEND_API_KEY: 're_fictional',
 		MEMBER_REMINDER_FROM_EMAIL: 'reminders@notify.example.invalid',
 	};
 
+	it('rejects a shared API or reconciliation login', () => {
+		for (const name of ['gym_app', 'gym_reminder_reconciler']) {
+			expect(() =>
+				validateMemberReminderWorkerEnvironment({
+					...configuration,
+					DATABASE_URL: configuration.DATABASE_URL.replace('gym_reminder_sender', name),
+				}),
+			).toThrow('restricted');
+		}
+	});
 	it('requires the delivery gate and a controlled sender', () => {
 		expect(
 			validateMemberReminderWorkerEnvironment(configuration).MEMBER_REMINDER_DELIVERY_ENABLED,
