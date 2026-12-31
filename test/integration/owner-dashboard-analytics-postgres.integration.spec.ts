@@ -7,6 +7,7 @@ import { Test } from '@nestjs/testing';
 import request from 'supertest';
 
 import {
+	ORGANIZATION_ENTITLEMENT,
 	MemberPeriodUnit,
 	OrganizationMembershipStatus,
 	UserStatus,
@@ -19,6 +20,11 @@ import {
 	type Prisma,
 } from '@nexcoderw/gym-db';
 
+import { OwnerReminderActivityService } from '../../src/modules/owner/reminders/owner-reminder-activity.service.js';
+import { MemberReminderDeliveryService } from '../../src/modules/owner/reminders/member-reminder-delivery.service.js';
+import { MemberReminderReconcilerService } from '../../src/modules/owner/reminders/member-reminder-reconciler.service.js';
+import { ResendMemberReminderEmailService } from '../../src/infrastructure/email/resend-member-reminder-email.service.js';
+import { ResendMemberReminderStatusService } from '../../src/infrastructure/email/resend-member-reminder-status.service.js';
 import { configureApplication } from '../../src/app-bootstrap.js';
 import { AppModule } from '../../src/app.module.js';
 import { validateEnvironment } from '../../src/config/environment.validation.js';
@@ -510,6 +516,117 @@ postgresDescribe('owner dashboard aggregates in disposable PostgreSQL', () => {
 	// Concurrent transactions require committed fixtures. Only the one-run CI container may
 	// retain immutable payment history until the entire disposable volume is destroyed.
 	if (process.env.GYM_EPHEMERAL_LEDGER === '1') {
+		it('isolates owner reminder pages and runs delivery and suppression with distinct restricted logins', async () => {
+			const url = new URL(process.env.TEST_DATABASE_URL ?? '');
+			const marker = process.env.TEST_DATABASE_MARKER;
+			if (!verified || !marker || url.hostname !== '127.0.0.1' || url.search)
+				throw new Error('Verified loopback required.');
+			const ids = fixtureIds();
+			const {
+				gymId,
+				otherGymId,
+				subscriptionIds: [first, second, foreign],
+			} = ids;
+			const now = new Date();
+			await prisma.$transaction((tx) => seedFixture(tx, ids, true, now));
+			await prisma.organizationFeatureEntitlement.create({
+				data: {
+					organizationId: gymId,
+					featureKey: ORGANIZATION_ENTITLEMENT.remindersSend,
+					enabled: true,
+				},
+			});
+			const activity = new OwnerReminderActivityService(new TenantTransactionService(prisma));
+			const page = await activity.upcoming(gymId, { limit: 1 }, now);
+			expect(page.nextCursor).toBe(first);
+			expect(
+				(await activity.upcoming(gymId, { limit: 1, cursor: first }, now)).items.map(
+					(item) => item.subscriptionId,
+				),
+			).toEqual([second]);
+			await expect(
+				activity.upcoming(gymId, { limit: 1, cursor: foreign }, now),
+			).rejects.toMatchObject({ status: 404 });
+			const input = {
+				subject: 'Membership reminder',
+				body: 'Your fictional membership expires soon.',
+			};
+			await expect(activity.queueManual(otherGymId, first, input, now)).rejects.toMatchObject({
+				status: 404,
+			});
+			await activity.queueManual(gymId, first, input, now);
+			const send = jest
+				.fn<ResendMemberReminderEmailService['send']>()
+				.mockResolvedValue({ kind: 'accepted', messageId: randomUUID() });
+			const get = jest
+				.fn<ResendMemberReminderStatusService['get']>()
+				.mockResolvedValue({ kind: 'bounced' });
+			async function workers(client: PrismaService) {
+				return Test.createTestingModule({
+					providers: [
+						MemberReminderDeliveryService,
+						MemberReminderReconcilerService,
+						TenantTransactionService,
+						{ provide: PrismaService, useValue: client },
+						{ provide: ResendMemberReminderEmailService, useValue: { send } },
+						{ provide: ResendMemberReminderStatusService, useValue: { get } },
+					],
+				}).compile();
+			}
+			const http = await workers(prisma);
+			await expect(http.get(MemberReminderDeliveryService).runOnce(now)).rejects.toThrow(
+				'not ready',
+			);
+			expect(send).not.toHaveBeenCalled();
+			for (const [role, password] of [
+				['gym_reminder_sender', process.env.GYM_TEST_SENDER_PASSWORD],
+				['gym_reminder_reconciler', process.env.GYM_TEST_RECONCILER_PASSWORD],
+			] as const) {
+				if (!password) throw new Error('Missing test worker credential.');
+				url.username = role;
+				url.password = password;
+				const client = new PrismaService({
+					databaseUrl: url.href,
+					poolMax: 1,
+					connectionTimeoutMilliseconds: 30000,
+				});
+				try {
+					const [target] = await client.$queryRaw<
+						{ ok: boolean }[]
+					>`SELECT pg_catalog.shobj_description(oid,'pg_database') = ${'nexcode-gym:disposable-integration-test:' + marker} AS ok FROM pg_database WHERE datname=current_database()`;
+					if (!target?.ok) throw new Error('Unverified worker database.');
+					const moduleRef = await workers(client);
+					if (role === 'gym_reminder_sender') {
+						await expect(
+							moduleRef.get(MemberReminderReconcilerService).runOnce(now),
+						).rejects.toThrow('not ready');
+						expect(await moduleRef.get(MemberReminderDeliveryService).runOnce(now)).toMatchObject({
+							claimed: 1,
+							accepted: 1,
+						});
+						expect(send).toHaveBeenCalledTimes(1);
+					} else {
+						expect(
+							await moduleRef
+								.get(MemberReminderReconcilerService)
+								.runOnce(new Date(Date.now() + 360000)),
+						).toMatchObject({ checked: 1, bounced: 1 });
+						expect(get).toHaveBeenCalledTimes(1);
+					}
+				} finally {
+					await client.$disconnect();
+				}
+			}
+			expect((await activity.list(otherGymId, { limit: 10 })).items).toEqual([]);
+			expect(
+				(
+					await prisma.organizationMember.findFirstOrThrow({
+						where: { organizationId: gymId, id: ids.memberIds[0] },
+					})
+				).reminderEmailSuppressedAt,
+			).toBeInstanceOf(Date);
+		});
+
 		it('returns one payment for concurrent retries and denies a different gym', async () => {
 			if (!verified || new URL(process.env.TEST_DATABASE_URL ?? '').hostname !== '127.0.0.1') {
 				throw new Error('A verified loopback test database is required.');
@@ -552,6 +669,7 @@ postgresDescribe('owner dashboard aggregates in disposable PostgreSQL', () => {
 		transaction: Prisma.TransactionClient,
 		ids: ReturnType<typeof fixtureIds>,
 		subscriptionsOnly = false,
+		reminderDate?: Date,
 	): Promise<void> {
 		const { gymId, otherGymId, actorId, memberIds, planIds, subscriptionIds } = ids;
 		const september = new Date('2026-09-25T08:00:00Z');
@@ -605,6 +723,7 @@ postgresDescribe('owner dashboard aggregates in disposable PostgreSQL', () => {
 					id: memberIds[0],
 					organizationId: gymId,
 					name: 'Member One',
+					email: `${memberIds[0]}@example.invalid`,
 					normalizedName: 'member one',
 					phoneNumber: '+250700000101',
 					joinedOn: null,
@@ -669,9 +788,13 @@ postgresDescribe('owner dashboard aggregates in disposable PostgreSQL', () => {
 				},
 			].map((subscription, index) => ({
 				...subscription,
+				...(reminderDate && {
+					startDate: new Date(reminderDate.getTime() - 86400000),
+					endDate: new Date(reminderDate.getTime() + (index === 0 ? 3 : 10) * 86400000),
+				}),
 				organizationId: index === 2 ? otherGymId : gymId,
-				periodUnit: MemberPeriodUnit.MONTHS,
-				periodCount: 1,
+				periodUnit: reminderDate ? MemberPeriodUnit.DAYS : MemberPeriodUnit.MONTHS,
+				periodCount: reminderDate ? (index === 0 ? 5 : 12) : 1,
 				idempotencyKey: randomUUID(),
 				requestFingerprint: 'a'.repeat(64),
 				createdByUserId: actorId,
