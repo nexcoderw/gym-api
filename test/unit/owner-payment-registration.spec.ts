@@ -57,6 +57,7 @@ const SUBSCRIPTION = {
 };
 
 const PAYMENT = {
+	recordedByUserId: CONTEXT.actorUserId,
 	id: KEY,
 	receiptNumber: 'PAY-20261018-55555555',
 	memberId: MEMBER_ID,
@@ -336,6 +337,9 @@ describe('owner registration payment', () => {
 			expect(createMember.mock.calls[0]?.[0].data.joinedOn).toEqual(firstJoinedOn);
 			expect(createPayment).toHaveBeenCalledTimes(1);
 
+			await expect(
+				service.registerPayment({ ...CONTEXT, actorUserId: MEMBER_ID }, INPUT, KEY),
+			).rejects.toMatchObject({ response: { code: 'PAYMENT_IDEMPOTENCY_CONFLICT' } });
 			await expect(
 				service.registerPayment(CONTEXT, inputWith({ note: 'Changed' }), KEY),
 			).rejects.toMatchObject({
