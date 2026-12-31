@@ -90,6 +90,7 @@ describe('owner payments HTTP security', () => {
 	const get = jest.fn<OwnerPaymentsService['get']>();
 	const create = jest.fn<OwnerPaymentsService['create']>();
 	const registerPayment = jest.fn<OwnerPaymentsService['registerPayment']>();
+	const registrationStatus = jest.fn<OwnerPaymentsService['registrationStatus']>();
 	const voidPayment = jest.fn<OwnerPaymentsService['void']>();
 	const refund = jest.fn<OwnerPaymentsService['refund']>();
 
@@ -118,7 +119,15 @@ describe('owner payments HTTP security', () => {
 				},
 				{
 					provide: OwnerPaymentsService,
-					useValue: { list, get, create, registerPayment, void: voidPayment, refund },
+					useValue: {
+						list,
+						get,
+						create,
+						registerPayment,
+						registrationStatus,
+						void: voidPayment,
+						refund,
+					},
 				},
 			],
 		}).compile();
@@ -144,6 +153,24 @@ describe('owner payments HTTP security', () => {
 	});
 
 	afterAll(async () => application?.close());
+
+	it('checks a receipt with the authenticated principal and no client scope', async () => {
+		const path = `${ROOT}/registrations/status`;
+		const input = { idempotencyKey: KEY };
+		await ownerRequest('post', path).send({ ...input, organizationId: ORGANIZATION_ID }).expect(400);
+		await ownerRequest('post', path).send({ idempotencyKey: 'invalid' }).expect(400);
+		await ownerRequest('post', path).set('x-owner-csrf-token', 'invalid').send(input).expect(403);
+		hasAllEnabled.mockResolvedValueOnce(false);
+		await ownerRequest('post', path).send(input).expect(403);
+		expect(registrationStatus).not.toHaveBeenCalled();
+		registrationStatus.mockResolvedValueOnce({ payment: PAYMENT });
+		await ownerRequest('post', path).send(input).expect(200).expect('Cache-Control', /no-store/);
+		expect(registrationStatus).toHaveBeenCalledWith(
+			expect.objectContaining({ organizationId: ORGANIZATION_ID, actorUserId: USER_ID }),
+			KEY,
+		);
+		expect(registerPayment).not.toHaveBeenCalled();
+	});
 
 	it('records a validated payment only for the authenticated gym', async () => {
 		await ownerRequest('post', ROOT).set('Idempotency-Key', KEY).send(INPUT).expect(201);
