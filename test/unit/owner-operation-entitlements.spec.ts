@@ -64,6 +64,11 @@ describe('owner operation entitlement declarations', () => {
 		],
 		[OwnerPaymentsController.prototype, 'list', [ORGANIZATION_ENTITLEMENT.paymentsRead]],
 		[OwnerPaymentsController.prototype, 'get', [ORGANIZATION_ENTITLEMENT.paymentsRead]],
+		[
+			OwnerPaymentsController.prototype,
+			'registrationStatus',
+			[ORGANIZATION_ENTITLEMENT.paymentsRead],
+		],
 		[OwnerPaymentsController.prototype, 'create', [ORGANIZATION_ENTITLEMENT.paymentsCreate]],
 		[
 			OwnerPaymentsController.prototype,
