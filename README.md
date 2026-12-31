@@ -85,6 +85,7 @@ Read:
 - [System overview](docs/architecture/system-overview.md)
 - [Module boundaries](docs/architecture/module-boundaries.md)
 - [Tenant resolution](docs/architecture/tenant-resolution.md)
+- [Tenant access inventory and required worker logins](docs/security/tenant-access.md)
 - [Authorization](docs/architecture/authorization.md)
 - [Feature entitlements](docs/architecture/feature-entitlements.md)
 - [Platform organization entitlements](docs/api/platform-organization-entitlements.md)
