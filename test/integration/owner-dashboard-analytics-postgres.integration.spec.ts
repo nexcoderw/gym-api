@@ -40,6 +40,7 @@ import { HealthService } from '../../src/modules/health/health.service.js';
 import { ReadinessService } from '../../src/modules/health/readiness.service.js';
 import { OwnerDashboardAnalyticsService } from '../../src/modules/owner/dashboard/owner-dashboard-analytics.service.js';
 import { OwnerPaymentsService } from '../../src/modules/owner/payments/owner-payments.service.js';
+import { MemberPeriodUnit as RegistrationUnit } from '../../src/modules/owner/members/member-period.js';
 import { OwnerPaymentReportsService } from '../../src/modules/owner/reports/owner-payment-reports.service.js';
 
 // Never connect during the ordinary suite. The opt-in target must be the marked gym_test DB.
@@ -634,6 +635,59 @@ postgresDescribe('owner dashboard aggregates in disposable PostgreSQL', () => {
 					)
 				).reminderEmailSuppressedAt,
 			).toBeInstanceOf(Date);
+		});
+
+		it('recovers a committed registration after response loss and rejects altered retries', async () => {
+			if (!verified || new URL(process.env.TEST_DATABASE_URL ?? '').hostname !== '127.0.0.1') {
+				throw new Error('A verified loopback test database is required.');
+			}
+			const ids = fixtureIds();
+			await prisma.$transaction((tx) => seedFixture(tx, ids, true));
+			const context = {
+				organizationId: ids.gymId,
+				actorUserId: ids.actorId,
+				requestId: randomUUID(),
+			};
+			const key = randomUUID();
+			const input = {
+				memberId: ids.memberIds[0],
+				subscription: {
+					membershipPlanId: ids.planIds[0],
+					startDate: '2030-01-01',
+					periodUnit: RegistrationUnit.MONTHS,
+					periodCount: 1,
+				},
+				method: OrganizationPaymentMethod.CASH,
+				occurredAt: new Date().toISOString(),
+			};
+			const tenants = new TenantTransactionService(prisma);
+			const original = new OwnerPaymentsService(tenants);
+			expect(await original.registrationStatus(context, key)).toEqual({ payment: null });
+			await original.registerPayment(context, input, key);
+
+			// The caller lost the response. A new instance knows only the session and reference.
+			const payments = new OwnerPaymentsService(new TenantTransactionService(prisma));
+			const { payment } = await payments.registrationStatus(context, key);
+			expect(payment?.receiptNumber).toBeTruthy();
+			expect(await payments.registerPayment(context, input, key)).toEqual(payment);
+			await expect(
+				payments.registerPayment(context, { ...input, note: 'Changed' }, key),
+			).rejects.toMatchObject({ status: 409 });
+			for (const other of [
+				{ ...context, organizationId: ids.otherGymId },
+				{ ...context, actorUserId: randomUUID() },
+			]) {
+				expect(await payments.registrationStatus(other, key)).toEqual({ payment: null });
+			}
+			await expect(
+				payments.registerPayment({ ...context, actorUserId: randomUUID() }, input, key),
+			).rejects.toMatchObject({ status: 409 });
+			await tenants.run(context, async (tx) => {
+				const where = { organizationId: ids.gymId, idempotencyKey: key };
+				expect(await tx.organizationMemberSubscription.count({ where })).toBe(1);
+				expect(await tx.organizationPayment.count({ where })).toBe(1);
+				expect(await tx.organizationPaymentAuditEvent.count({ where })).toBe(1);
+			});
 		});
 
 		it('returns one payment for concurrent retries and denies a different gym', async () => {
