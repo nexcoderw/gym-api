@@ -1,3 +1,4 @@
+import { WORKER_DATABASE } from '../../../config/worker-database.js';
 import { HttpException, Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService, type Prisma } from '@nexcoderw/gym-db';
@@ -42,12 +43,14 @@ export class OwnerInvitationDeliveryGate {
 	}
 
 	/** No cache: a missing repair, disabled guard or restored PUBLIC grant fails closed. */
-	async assertDatabase(): Promise<void> {
+	async assertDatabase(caller: 'api' | 'worker' = 'api'): Promise<void> {
 		this.settings();
 		try {
 			const rows = await this.prisma.$queryRaw<{ ready: boolean }[]>`
 				SELECT (
-					(SELECT count(*) = 6 FROM pg_catalog.pg_constraint
+					(current_user::text = ${WORKER_DATABASE.invitations.role}) = ${caller === 'worker'}
+					AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=current_user AND NOT rolsuper AND NOT rolbypassrls)
+					AND (SELECT count(*) = 6 FROM pg_catalog.pg_constraint
 					 WHERE conrelid = to_regclass('public.organization_owner_invitation_deliveries')
 					 AND contype = 'c' AND convalidated AND conname IN (
 						'organization_owner_invitation_deliveries_lifecycle_check',
