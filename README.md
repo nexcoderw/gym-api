@@ -1057,6 +1057,19 @@ write fails, the whole operation rolls back. Cash is confirmed on record; extern
 pending until provider verification exists. The existing payment command for an already created
 registration is unchanged.
 
+`POST /api/v1/owner/payments/registrations/status` accepts only a JSON object containing the
+original UUID `idempotencyKey`. Require the same live owner session checks, Origin, owner CSRF and
+`organization.payments.read`. This read-only lookup returns HTTP 200 with `{ "payment": null }`
+when no matching committed receipt is visible to this user in this gym. An in-flight transaction
+may still commit. A match returns the existing payment DTO, including the original receipt number
+and current financial status. The lookup never initiates or confirms a provider payment.
+
+Payment creation and registration replays require the recording user and unchanged fingerprint.
+Keep the original requested timestamp on retries. A changed command or a different recording user
+gets a conflict for an existing key in the gym. Existing UUID references remain valid. Deploy
+the API before the Manager release. No schema migration or new production grant is required.
+The disposable test role needs column UPDATE privileges for member and plan row locks.
+
 Deployment is pending the human-generated member expansion migration, SQL integrity/non-overlap
 review, runtime grants, database client generation/build and consumer package refresh. Do not deploy
 this module against the old schema. Source, calendar tests, security e2e tests and storage tests have
