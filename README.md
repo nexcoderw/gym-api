@@ -473,6 +473,18 @@ Check the local dependency from api/api without querying GitHub Packages:
 npm ls @nexcoderw/gym-db
 ```
 
+After pulling schema changes, refresh the local DB package before checking the API.
+TypeScript reads the sibling package's compiled declarations in `dist`. A stale build can
+report missing MFA delegates or member fields even when the schema contains them.
+From `api/api`, with both repositories' dependencies installed, run the following commands.
+The placeholder URL is for generation only. These steps do not apply migrations.
+
+```bash
+NODE_ENV=production DATABASE_URL=postgresql://local:local@127.0.0.1:1/gym_generation npm --prefix ../db run prisma:generate
+npm --prefix ../db run build
+npm run typecheck
+```
+
 Do not run npm view against npm.pkg.github.com to verify this local setup: that checks an unrelated
 remote artifact and can return E404 while the local dependency works. Keep public-package imports;
 do not copy schema/generated sources into the API. Registry publication, if chosen later, requires
