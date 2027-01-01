@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  DB_REVISION: 61666c4de0213ec2257562f3f659268b984f2093
+  DB_REVISION: 6841bfb760975b9b40348d56316a579c55386c20
 
 jobs:
   verify:
